@@ -14,6 +14,7 @@ import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { getCorsHeaders } from '../_shared/cors.ts';
 import { FocusClient, type FocusAmbiente } from '../_shared/focus-client.ts';
+import { focusRejection, resolveConsultStatus } from '../_shared/focus-status.ts';
 import { normalizeSefazJustificativa } from '../_shared/sefaz-justificativa.ts';
 
 function envOrThrow(key: string): string {
@@ -77,18 +78,13 @@ serve(async (req) => {
   if (action === 'consult') {
     const resp = await focus.consultCte(ref);
     // Mirror to DB if status changed
-    const focusStatus = String(resp.body.status ?? '');
-    const newStatus =
-      focusStatus === 'autorizado'
-        ? 'authorized'
-        : focusStatus === 'cancelado'
-          ? 'cancelled'
-          : focusStatus === 'erro_autorizacao'
-            ? 'rejected'
-            : focusStatus === 'processando_autorizacao'
-              ? 'processing'
-              : null;
+    const { status: newStatus, error: consultError } = resolveConsultStatus(
+      resp.status,
+      resp.body,
+      String(emission.status)
+    );
     if (newStatus && newStatus !== emission.status) {
+      const rejection = newStatus === 'rejected' ? focusRejection(resp.status, resp.body) : null;
       await supabase
         .from('cte_emissions')
         .update({
@@ -97,8 +93,24 @@ serve(async (req) => {
           chave_cte: resp.body.chave ?? emission.chave_cte,
           protocolo: resp.body.protocolo ?? resp.body.numero_protocolo ?? emission.protocolo,
           response_received: resp.body,
+          ...(rejection ? { rejection_code: rejection.code, rejection_msg: rejection.msg } : {}),
         })
         .eq('id', emissionId);
+    }
+    // Consulta falhou sem resolver o status (token, 5xx): devolve o erro em vez
+    // de um 200 que a UI lia como "Status atualizado".
+    if (consultError && !newStatus) {
+      return json(
+        {
+          error: 'focus_consult_failed',
+          detail: consultError,
+          focus_status: resp.status,
+          focus_body: resp.body,
+          db_status: emission.status,
+        },
+        502,
+        cors
+      );
     }
     return json(
       {

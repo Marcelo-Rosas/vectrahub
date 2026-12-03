@@ -12,6 +12,7 @@ import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { getCorsHeaders } from '../_shared/cors.ts';
 import { FocusClient, type FocusAmbiente } from '../_shared/focus-client.ts';
+import { focusRejection, resolveEmitStatus } from '../_shared/focus-status.ts';
 import { lookupIbgeByCep } from '../_shared/ibge-lookup.ts';
 import { lookupIeByCnpj } from '../_shared/ie-lookup.ts';
 import {
@@ -404,15 +405,10 @@ async function emitOneCte(input: {
     };
   }
 
-  const focusStatus = String(focusResp.body.status ?? '');
-  let newStatus: string = 'processing';
+  // Erro sem `status` (token inválido, pré-validação) vira 'rejected' — antes
+  // caía no default 'processing' e a linha ficava presa.
+  let newStatus: string = resolveEmitStatus(focusResp.status, focusResp.body);
   let finalBody = focusResp.body;
-  if (focusResp.status === 202 || focusStatus === 'processando_autorizacao')
-    newStatus = 'processing';
-  else if (focusStatus === 'autorizado') newStatus = 'authorized';
-  else if (focusStatus === 'cancelado') newStatus = 'cancelled';
-  else if (focusStatus === 'erro_autorizacao' || focusResp.status === 422) newStatus = 'rejected';
-  else if (focusResp.status === 409) newStatus = 'processing';
 
   if (newStatus === 'processing') {
     const focus = new FocusClient({ ambiente: input.ambiente });
@@ -420,13 +416,15 @@ async function emitOneCte(input: {
       await new Promise((r) => setTimeout(r, waitMs));
       try {
         const polled = await focus.consultCte(built.ref);
+        // Consulta com erro não substitui a resposta da emissão.
+        if (polled.status >= 400) continue;
         const st = String(polled.body.status ?? '');
         finalBody = polled.body;
         if (st === 'autorizado') {
           newStatus = 'authorized';
           break;
         }
-        if (st === 'erro_autorizacao' || st === 'cancelado') {
+        if (st === 'erro_autorizacao' || st === 'denegado' || st === 'cancelado') {
           newStatus = st === 'cancelado' ? 'cancelled' : 'rejected';
           break;
         }
@@ -437,6 +435,7 @@ async function emitOneCte(input: {
   }
 
   const isError = focusResp.status >= 400 && focusResp.status !== 409 && focusResp.status !== 422;
+  const rejection = newStatus === 'rejected' ? focusRejection(focusResp.status, finalBody) : null;
 
   await input.supabase
     .from('cte_emissions')
@@ -446,14 +445,8 @@ async function emitOneCte(input: {
       status_sefaz: finalBody.status_sefaz ?? null,
       chave_cte: finalBody.chave ?? null,
       protocolo: finalBody.protocolo ?? null,
-      rejection_code:
-        newStatus === 'rejected'
-          ? String(finalBody.codigo_status ?? finalBody.status_sefaz ?? focusResp.status)
-          : null,
-      rejection_msg:
-        newStatus === 'rejected'
-          ? String(finalBody.mensagem_sefaz ?? finalBody.mensagem ?? '')
-          : null,
+      rejection_code: rejection?.code ?? null,
+      rejection_msg: rejection?.msg ?? null,
       data_autorizacao: newStatus === 'authorized' ? new Date().toISOString() : null,
     })
     .eq('id', emission.id);
