@@ -6,7 +6,9 @@
 ALTER TABLE public.ciot_operations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.ciot_plate_checks ENABLE ROW LEVEL SECURITY;
 
--- Anonymous clients must not have SQL privileges on CIOT operational data.
+-- PUBLIC is an inherited pseudo-role; revoke it explicitly as well as anon.
+REVOKE ALL PRIVILEGES ON TABLE public.ciot_operations FROM PUBLIC;
+REVOKE ALL PRIVILEGES ON TABLE public.ciot_plate_checks FROM PUBLIC;
 REVOKE ALL PRIVILEGES ON TABLE public.ciot_operations FROM anon;
 REVOKE ALL PRIVILEGES ON TABLE public.ciot_plate_checks FROM anon;
 
