@@ -5,6 +5,7 @@ import {
   TrendingUp,
   Truck,
   FileText,
+  FileArchive,
   Users,
   UserCog,
   ChevronLeft,
@@ -50,6 +51,12 @@ const navItems = [
     roles: ['admin', 'financeiro', 'operacional'] as UserProfile[],
   },
   { path: '/documentos', icon: FileText, label: 'Documentos' },
+  {
+    path: '/documentos/xml-contabilidade',
+    icon: FileArchive,
+    label: 'XMLs para contabilidade',
+    roles: ['admin', 'financeiro'] as UserProfile[],
+  },
   { path: '/relatorios', icon: BarChart3, label: 'Relatórios' },
   {
     path: '/monitoramento-seguros',
