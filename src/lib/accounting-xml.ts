@@ -224,7 +224,7 @@ export async function exportFiscalXmls(
         .map((value) => {
           const cell = String(value);
           const safe = /^[\s]*[=+@-]|^[\t\r\n]/.test(cell) ? "'" + cell : cell;
-          return '"' + safe.replaceAll('"', '""') + '"';
+          return '"' + safe.replace(/"/g, '""') + '"';
         })
         .join(';')
     );
