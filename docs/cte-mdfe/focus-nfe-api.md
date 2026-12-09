@@ -65,7 +65,7 @@ flowchart TD
 
 - `ref` é a identidade da emissão na Focus no escopo do token e é usada para consultar o documento. Mantenha a referência desde a primeira tentativa de envio até a conciliação.
 - A chave fiscal identifica o documento autorizado. Série e número pertencem à numeração fiscal. Persista esses campos junto da referência e do ambiente.
-- A orientação geral da Focus privilegia caracteres alfanuméricos. Os mapeadores atuais geram referências com hífens e o MDF-e inclui um marcador de ambiente. Preserve referências já gravadas. Valide qualquer novo formato em homologação.
+- Para novas emissões, a Focus orienta compor a `ref` apenas com letras e números, sem espaços, acentos ou pontuação. Hoje, `buildCteRef` e `buildMdfeRef` inserem hífens, o que diverge do formato documentado. Ao adequar os mapeadores, valide o novo formato em homologação e preserve a `ref` original para consultar ou conciliar emissões já registradas. [Formato da referência na Focus](https://doc.focusnfe.com.br/reference/referencia)
 - Uma referência já autorizada fica vinculada ao documento mesmo após cancelamento. Após rejeição confirmada, a Focus geralmente permite corrigir e reenviar com a mesma referência. Preserve o histórico e confira as regras do fluxo do Hub antes de gerar nova tentativa. [Referência da Focus](https://doc.focusnfe.com.br/reference/referencia) · [Mapper CT-e](../../supabase/functions/_shared/cte-mapper.ts) · [Mapper MDF-e](../../supabase/functions/_shared/mdfe-mapper.ts)
 
 ## CT-e e MDF-e no operacional
