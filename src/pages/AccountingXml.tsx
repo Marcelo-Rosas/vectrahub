@@ -30,6 +30,8 @@ import {
   type AccountingPeriod,
   exportFiscalXmls,
   fiscalXmlId,
+  fiscalXmlSelectable,
+  FiscalExportError,
   FISCAL_XML_STATUSES,
   FISCAL_XML_TYPES,
   listFiscalXmls,
@@ -60,16 +62,16 @@ function FiscalXmlList({
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const [selectAll, setSelectAll] = useState(annual);
   const [page, setPage] = useState(0);
+  const [includeFocus, setIncludeFocus] = useState(false);
+  const [failures, setFailures] = useState<string[]>([]);
   const [progress, setProgress] = useState<number | null>(null);
   const busy = progress !== null;
   const documents = query.data ?? [];
   const pageCount = Math.max(1, Math.ceil(documents.length / PAGE_SIZE));
   const currentPage = Math.min(page, pageCount - 1);
   const visible = documents.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE);
-  const available = visible
-    .filter((document) => document.xml_storage_path && !document.monthUnconfirmed)
-    .map(fiscalXmlId);
-  const downloadable = documents.filter((doc) => doc.xml_storage_path && !doc.monthUnconfirmed);
+  const available = visible.filter(fiscalXmlSelectable).map(fiscalXmlId);
+  const downloadable = documents.filter(fiscalXmlSelectable);
   const selected = downloadable.filter((doc) => selectAll !== selection.has(fiscalXmlId(doc)));
   const checkedCount = available.filter((id) => selectAll !== selection.has(id)).length;
 
@@ -85,16 +87,29 @@ function FiscalXmlList({
   }
 
   async function download() {
+    setFailures([]);
+    const omitted = annual ? documents.filter((d) => !selected.includes(d)) : [];
+    const periodLabel = annual
+      ? period.start.slice(0, 4)
+      : period.start + '_a_' + period.end + (selected.length < documents.length ? '-selecao' : '');
+    const fiscalPending = omitted.map((d) => {
+      const description = d.monthUnconfirmed
+        ? 'competência por confirmar'
+        : fiscalXmlSelectable(d)
+          ? 'fora da seleção anual'
+          : 'sem caminho e sem chave para consultar na Focus';
+      return FISCAL_XML_TYPES[d.kind] + ' ' + d.serie + '/' + d.numero + ': ' + description + '.';
+    });
     onExportingChange(true);
     setProgress(0);
     try {
-      await exportFiscalXmls(
-        selected,
-        annual ? period.start.slice(0, 4) : period.start + '_a_' + period.end,
-        setProgress
-      );
+      await exportFiscalXmls(selected, periodLabel, setProgress, {
+        arquivosFocus: includeFocus,
+        pendenciasDoPeriodo: fiscalPending,
+      });
       toast.success('ZIP de XMLs gerado.');
     } catch (error) {
+      if (error instanceof FiscalExportError) setFailures(error.pendencias);
       toast.error(error instanceof Error ? error.message : 'Não foi possível gerar o ZIP.');
     } finally {
       setProgress(null);
@@ -150,6 +165,40 @@ function FiscalXmlList({
           </Button>
         </div>
       </div>
+      <div className="flex items-center gap-2">
+        <Checkbox
+          id="include-focus"
+          checked={includeFocus}
+          disabled={busy}
+          onCheckedChange={(value) => {
+            setIncludeFocus(value === true);
+            setFailures([]);
+          }}
+        />
+        <Label htmlFor="include-focus">Incluir PDFs e XMLs de eventos localizados na Focus</Label>
+      </div>
+      {includeFocus && (
+        <p className="text-sm text-muted-foreground">
+          O pacote inclui os arquivos localizados. A consulta não confirma que o histórico de
+          eventos está completo.
+        </p>
+      )}
+      {annual && selected.length !== documents.length && (
+        <p role="status" className="text-sm">
+          O ZIP do ano só é gerado com todos os documentos listados, no tipo selecionado. Para
+          exportar uma seleção, desmarque «Todos os XMLs do ano».
+        </p>
+      )}
+      {failures.length > 0 && (
+        <div role="alert" className="space-y-2 rounded-md border p-3">
+          <p className="font-medium">Nenhum ZIP foi gerado. Confira as pendências:</p>
+          <ul className="list-disc space-y-1 pl-5 text-sm">
+            {failures.map((reason) => (
+              <li key={reason}>{reason}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       <div className="rounded-md border bg-card">
         <Table>
           <TableHeader>
@@ -181,12 +230,8 @@ function FiscalXmlList({
                   <TableCell>
                     <Checkbox
                       aria-label={`Selecionar ${type} série ${doc.serie} número ${doc.numero}`}
-                      disabled={busy || !doc.xml_storage_path || doc.monthUnconfirmed}
-                      checked={Boolean(
-                        doc.xml_storage_path &&
-                        !doc.monthUnconfirmed &&
-                        selectAll !== selection.has(id)
-                      )}
+                      disabled={busy || !fiscalXmlSelectable(doc)}
+                      checked={Boolean(fiscalXmlSelectable(doc) && selectAll !== selection.has(id))}
                       onCheckedChange={(checked) => select([id], checked === true)}
                     />
                   </TableCell>
@@ -201,7 +246,13 @@ function FiscalXmlList({
                   </TableCell>
                   <TableCell>{FISCAL_XML_STATUSES[doc.status]}</TableCell>
                   <TableCell className="font-mono text-xs">{doc.key ?? '—'}</TableCell>
-                  <TableCell>{doc.xml_storage_path ? 'Disponível' : 'Indisponível'}</TableCell>
+                  <TableCell>
+                    {doc.xml_storage_path
+                      ? 'Arquivo cadastrado, não verificado'
+                      : fiscalXmlSelectable(doc)
+                        ? 'Consultar na Focus'
+                        : 'Indisponível'}
+                  </TableCell>
                 </TableRow>
               );
             })}
@@ -250,8 +301,9 @@ export default function AccountingXml() {
         <header>
           <h1 className="text-2xl font-bold tracking-tight">XMLs para contabilidade</h1>
           <p className="text-sm text-muted-foreground">
-            Selecione XMLs de autorização de CT-e e MDF-e de produção e baixe um ZIP com os arquivos
-            e a planilha CSV.
+            Exporte os CT-es e MDF-es emitidos no Hub para a contabilidade. O ZIP inclui os XMLs de
+            autorização e o CSV; você pode incluir também os PDFs e eventos disponibilizados pela
+            Focus.
           </p>
         </header>
         <div className="flex flex-wrap gap-4">
