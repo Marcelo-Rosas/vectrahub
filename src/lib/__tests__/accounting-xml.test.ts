@@ -1,6 +1,12 @@
 import { strFromU8, unzipSync } from 'fflate';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { exportFiscalXmls, listFiscalXmls, type FiscalXmlDocument } from '../accounting-xml';
+import {
+  exportFiscalXmls,
+  listFiscalXmls,
+  monthPeriod,
+  validPeriod,
+  type FiscalXmlDocument,
+} from '../accounting-xml';
 
 const { fromTable, fromBucket, download } = vi.hoisted(() => ({
   fromTable: vi.fn(),
@@ -33,6 +39,13 @@ const mdfe: FiscalXmlDocument = {
 };
 
 describe('XMLs para contabilidade', () => {
+  it('aceita dia único, ano inteiro e fevereiro bissexto e rejeita intervalos inválidos', () => {
+    expect(monthPeriod('2024-02').end).toBe('2024-02-29');
+    expect(validPeriod({ start: '2024-02-29', end: '2024-02-29' })).toBe(true);
+    expect(validPeriod({ start: '2026-01-01', end: '2026-12-31' })).toBe(true);
+    expect(validPeriod({ start: '2026-02-29', end: '2026-03-01' })).toBe(false);
+    expect(validPeriod({ start: '2026-05-12', end: '2026-05-11' })).toBe(false);
+  });
   beforeEach(() => {
     vi.resetAllMocks();
   });
@@ -55,7 +68,9 @@ describe('XMLs para contabilidade', () => {
     };
     fromTable.mockReturnValue(query);
 
-    expect(await listFiscalXmls('2026-12', 'mdfe', new AbortController().signal)).toEqual([mdfe]);
+    expect(
+      await listFiscalXmls(monthPeriod('2026-12'), 'mdfe', new AbortController().signal)
+    ).toEqual([mdfe]);
     expect(fromTable).toHaveBeenCalledExactlyOnceWith('mdfe_emissions');
     expect(query.in).toHaveBeenCalledWith('status', ['authorized', 'encerrado', 'cancelled']);
     expect(query.eq).toHaveBeenCalledWith('ambiente', 'prod');
@@ -103,7 +118,11 @@ describe('XMLs para contabilidade', () => {
           error: null,
         };
       });
-      const result = await listFiscalXmls('2026-12', kind, new AbortController().signal);
+      const result = await listFiscalXmls(
+        monthPeriod('2026-12'),
+        kind,
+        new AbortController().signal
+      );
       expect(result.map((doc) => doc.id)).toEqual(['last', 'legacy', 'missing']);
       expect(result[1].data_autorizacao).toBe('2026-12-01T03:15:00.000Z');
       expect(result[2].monthUnconfirmed).toBe(true);
@@ -140,7 +159,15 @@ describe('XMLs para contabilidade', () => {
     const [[blob]] = createUrl.mock.calls;
     if (!(blob instanceof Blob)) throw new Error('O download deveria receber um Blob.');
     const files = unzipSync(new Uint8Array(await blob.arrayBuffer()));
-    expect(Object.keys(files)).toEqual([`cte/${cte.key}.xml`, 'mdfe/mdfe-id.xml']);
+    expect(Object.keys(files)).toEqual([
+      `cte/${cte.key}.xml`,
+      'mdfe/mdfe-id.xml',
+      'documentos.csv',
+    ]);
+    const csv = strFromU8(files['documentos.csv']);
+    expect(csv.trim().split('\r\n')).toHaveLength(3);
+    expect(csv).toContain(String(cte.key));
+    expect(csv).toContain('mdfe/mdfe-id.xml');
     expect(strFromU8(files[`cte/${cte.key}.xml`])).toBe('<cteProc/>');
     expect(strFromU8(files['mdfe/mdfe-id.xml'])).toBe('<mdfeProc/>');
   });
