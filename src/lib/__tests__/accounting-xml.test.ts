@@ -1,0 +1,108 @@
+import { strFromU8, unzipSync } from 'fflate';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { exportFiscalXmls, listFiscalXmls, type FiscalXmlDocument } from '../accounting-xml';
+
+const { fromTable, fromBucket, download } = vi.hoisted(() => ({
+  fromTable: vi.fn(),
+  fromBucket: vi.fn(),
+  download: vi.fn(),
+}));
+
+vi.mock('@/integrations/supabase/client', () => ({
+  supabase: { from: fromTable, storage: { from: fromBucket } },
+}));
+
+const cte: FiscalXmlDocument = {
+  id: 'cte-id',
+  kind: 'cte',
+  key: '5'.repeat(44),
+  ref: 'CTE001',
+  serie: 1,
+  numero: 12,
+  status: 'authorized',
+  data_autorizacao: '2026-12-01T03:00:00Z',
+  xml_storage_path: 'cte-documents/5.xml',
+};
+const mdfe: FiscalXmlDocument = {
+  ...cte,
+  id: 'mdfe-id',
+  kind: 'mdfe',
+  key: null,
+  status: 'encerrado',
+  xml_storage_path: 'mdfe-documents/prod/M001.xml',
+};
+
+describe('XMLs para contabilidade', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('limita a consulta a produção e usa o mês de Brasília na virada do ano', async () => {
+    const query = {
+      select: vi.fn().mockReturnThis(),
+      in: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      gte: vi.fn().mockReturnThis(),
+      lt: vi.fn().mockReturnThis(),
+      order: vi.fn().mockReturnThis(),
+      range: vi.fn().mockReturnThis(),
+      abortSignal: vi.fn().mockResolvedValue({ data: [mdfe], error: null }),
+    };
+    fromTable.mockReturnValue(query);
+
+    expect(await listFiscalXmls('2026-12', 'mdfe', new AbortController().signal)).toEqual([mdfe]);
+    expect(fromTable).toHaveBeenCalledExactlyOnceWith('mdfe_emissions');
+    expect(query.in).toHaveBeenCalledWith('status', ['authorized', 'encerrado', 'cancelled']);
+    expect(query.eq).toHaveBeenCalledWith('ambiente', 'prod');
+    expect(query.gte).toHaveBeenCalledWith('data_autorizacao', '2026-12-01T00:00:00-03:00');
+    expect(query.lt).toHaveBeenCalledWith('data_autorizacao', '2027-01-01T00:00:00-03:00');
+  });
+
+  it('arquiva os bytes originais e resolve caminhos do Storage de ambas as famílias', async () => {
+    fromBucket.mockReturnValue({ download });
+    download
+      .mockResolvedValueOnce({ data: new Blob(['<cteProc/>']), error: null })
+      .mockResolvedValueOnce({ data: new Blob(['<mdfeProc/>']), error: null });
+    const createUrl = vi.spyOn(URL, 'createObjectURL');
+    const anchor = { click: vi.fn(), remove: vi.fn(), href: '', download: '' };
+    vi.stubGlobal('document', {
+      body: { appendChild: vi.fn() },
+      createElement: () => anchor,
+    });
+    vi.stubGlobal('window', {
+      document: globalThis.document,
+      setTimeout: (callback: () => void) => callback(),
+    });
+    const progress = vi.fn();
+
+    await exportFiscalXmls([cte, mdfe], '2026-12', progress);
+
+    expect(fromBucket.mock.calls).toEqual([['cte-documents'], ['mdfe-documents']]);
+    expect(download.mock.calls).toEqual([['5.xml'], ['prod/M001.xml']]);
+    expect(progress.mock.calls).toEqual([[1], [2]]);
+    expect(anchor.download).toBe('xml-contabilidade-2026-12.zip');
+    expect(anchor.click).toHaveBeenCalledOnce();
+    const [[blob]] = createUrl.mock.calls;
+    if (!(blob instanceof Blob)) throw new Error('O download deveria receber um Blob.');
+    const files = unzipSync(new Uint8Array(await blob.arrayBuffer()));
+    expect(Object.keys(files)).toEqual([`cte/${cte.key}.xml`, 'mdfe/mdfe-id.xml']);
+    expect(strFromU8(files[`cte/${cte.key}.xml`])).toBe('<cteProc/>');
+    expect(strFromU8(files['mdfe/mdfe-id.xml'])).toBe('<mdfeProc/>');
+  });
+
+  it('interrompe a exportação sem baixar um pacote parcial quando um XML falha', async () => {
+    fromBucket.mockReturnValue({ download });
+    download
+      .mockResolvedValueOnce({ data: new Blob(['<cteProc/>']), error: null })
+      .mockResolvedValueOnce({ data: null, error: new Error('Objeto indisponível') });
+    const createUrl = vi.spyOn(URL, 'createObjectURL');
+
+    await expect(exportFiscalXmls([cte, mdfe], '2026-12', vi.fn())).rejects.toThrow('MDF-e 1/12');
+    expect(createUrl).not.toHaveBeenCalled();
+  });
+});
