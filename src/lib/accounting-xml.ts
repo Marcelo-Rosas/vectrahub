@@ -150,6 +150,50 @@ export async function listFiscalXmls(
     );
 }
 
+export function fiscalXmlSelectable(document: FiscalXmlDocument) {
+  return (
+    !document.monthUnconfirmed &&
+    Boolean(document.xml_storage_path || /^(?:(?:CTe|MDFe))?\d{44}$/i.test(document.key ?? ''))
+  );
+}
+
+type FocusFile = { categoria: string; extensao: 'xml' | 'pdf'; base64: string };
+type FocusBundle = { arquivos: FocusFile[]; pendencias: string[]; consulta_completa: boolean };
+
+async function focusBundle(document: FiscalXmlDocument, modo: 'autorizacao' | 'todos') {
+  const { data, error } = await supabase.functions.invoke<FocusBundle>('focus-arquivos-fiscais', {
+    body: { id: document.id, tipo: document.kind, modo },
+    timeout: 30000,
+  });
+  if (error || !data || !Array.isArray(data.arquivos) || !Array.isArray(data.pendencias))
+    throw new Error('A consulta à Focus não foi concluída.');
+  return data;
+}
+
+function focusBlob(file: FocusFile) {
+  if (!['xml', 'pdf'].includes(file.extensao) || !file.base64 || file.base64.length > 7_000_000)
+    throw new Error('Arquivo da Focus inválido.');
+  const binary = atob(file.base64);
+  const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+  return new Blob([bytes], {
+    type: file.extensao === 'xml' ? 'application/xml' : 'application/pdf',
+  });
+}
+
+function documentLabel(document: FiscalXmlDocument) {
+  return `${FISCAL_XML_TYPES[document.kind]} ${document.serie}/${document.numero}`;
+}
+
+export class FiscalExportError extends Error {
+  constructor(public readonly pendencias: string[]) {
+    super(
+      pendencias.length === 1
+        ? pendencias[0]
+        : `O ZIP não foi gerado: ${pendencias.length} pendências.`
+    );
+  }
+}
+
 export function fiscalXmlId(document: FiscalXmlDocument) {
   return `${document.kind}:${document.id}`;
 }
@@ -167,7 +211,7 @@ async function downloadXml(document: FiscalXmlDocument) {
   }
 
   const { data, error } = await supabase.storage.from(bucket).download(objectPath);
-  if (error || !data.size) throw new Error(`Não foi possível baixar o XML de ${label}.`);
+  if (error || !data?.size) throw new Error(`Não foi possível baixar o XML de ${label}.`);
   return data;
 }
 
@@ -185,10 +229,10 @@ function saveBlob(blob: Blob, filename: string) {
 export async function exportFiscalXmls(
   documents: FiscalXmlDocument[],
   periodLabel: string,
-  onProgress: (completed: number) => void
+  onProgress: (completed: number) => void,
+  options: { arquivosFocus?: boolean; pendenciasDoPeriodo?: string[] } = {}
 ) {
-  if (documents.some((doc) => doc.monthUnconfirmed))
-    throw new Error('Competência fiscal pendente de conferência.');
+  const failures = [...(options.pendenciasDoPeriodo ?? [])];
   const { Zip, ZipDeflate } = await import('fflate');
   const parts: Blob[] = [];
   const archive = new Zip((error, chunk) => {
@@ -201,36 +245,162 @@ export async function exportFiscalXmls(
     entry.push(content, true);
   }
   const rows = ['Tipo;Série;Número;Data de autorização;Situação;Chave de acesso;Arquivo XML'];
+  const attachments = ['Tipo;Série;Número;Categoria;Origem;Arquivo;Situação'];
   const dateFormat = new Intl.DateTimeFormat('pt-BR', { timeZone: TIME_ZONE });
   const names = new Set<string>();
-  for (const document of documents) {
-    const data = await downloadXml(document);
-    const stem = document.key && /^\d{44}$/.test(document.key) ? document.key : document.id;
-    const path = `${document.kind}/${stem}.xml`;
+  let processed = 0;
+  let totalBytes = 0;
+  const csvCells = (cells: (number | string)[]) =>
+    cells
+      .map((value) => {
+        const cell = String(value);
+        const safe = /^[\s]*[=+@-]|^[\t\r\n]/.test(cell) ? "'" + cell : cell;
+        return '"' + safe.replace(/"/g, '""') + '"';
+      })
+      .join(';');
+  const pushBlob = async (path: string, blob: Blob) => {
     if (names.has(path)) throw new Error('Há arquivos com nomes duplicados na seleção.');
+    if (totalBytes + blob.size > 150 * 1024 * 1024)
+      throw new FiscalExportError(['O pacote excede 150 MB. Exporte períodos menores.']);
+    totalBytes += blob.size;
     names.add(path);
-    addFile(path, new Uint8Array(await data.arrayBuffer()));
-    const cells = [
-      FISCAL_XML_TYPES[document.kind],
-      document.serie,
-      document.numero,
-      document.data_autorizacao ? dateFormat.format(new Date(document.data_autorizacao)) : '',
-      FISCAL_XML_STATUSES[document.status],
-      document.key ?? '',
-      path,
-    ];
-    rows.push(
-      cells
-        .map((value) => {
-          const cell = String(value);
-          const safe = /^[\s]*[=+@-]|^[\t\r\n]/.test(cell) ? "'" + cell : cell;
-          return '"' + safe.replace(/"/g, '""') + '"';
-        })
-        .join(';')
-    );
-    onProgress(names.size);
+    addFile(path, new Uint8Array(await blob.arrayBuffer()));
+  };
+  for (const document of documents) {
+    const label = documentLabel(document);
+    if (document.monthUnconfirmed) {
+      failures.push(label + ': competência fiscal pendente de conferência.');
+      onProgress(++processed);
+      continue;
+    }
+    const fields = [FISCAL_XML_TYPES[document.kind], document.serie, document.numero];
+    const officialKey = (document.key ?? '').replace(/^(?:CTe|MDFe)/i, '');
+    const stem = /^\d{44}$/.test(officialKey) ? officialKey : document.id;
+    if (!/^[a-z0-9-]+$/i.test(stem)) throw new Error('Identificador fiscal inválido.');
+    const path = document.kind + '/' + stem + '.xml';
+    let xml: Blob | undefined;
+    let xmlOrigin = 'Storage';
+    let bundle: FocusBundle | undefined;
+    if (options.arquivosFocus) {
+      try {
+        bundle = await focusBundle(document, 'todos');
+        const auth = bundle.arquivos.find(
+          (f) => f.categoria === 'autorizacao' && f.extensao === 'xml'
+        );
+        if (auth) {
+          xml = focusBlob(auth);
+          xmlOrigin = 'Focus';
+        }
+      } catch {
+        failures.push(label + ': consulta de anexos da Focus indisponível.');
+      }
+    }
+    if (!xml) {
+      try {
+        xml = await downloadXml(document);
+      } catch {
+        if (!options.arquivosFocus) {
+          try {
+            const reply = await focusBundle(document, 'autorizacao');
+            const auth = reply.arquivos.find(
+              (f) => f.categoria === 'autorizacao' && f.extensao === 'xml'
+            );
+            if (auth) {
+              xml = focusBlob(auth);
+              xmlOrigin = 'Focus';
+            }
+          } catch {
+            /* Reporta o documento sem gerar pacote parcial. */
+          }
+        }
+      }
+    }
+    if (!xml) failures.push('Não foi possível baixar o XML de ' + label + '.');
+    else {
+      await pushBlob(path, xml);
+      rows.push(
+        csvCells([
+          ...fields,
+          document.data_autorizacao ? dateFormat.format(new Date(document.data_autorizacao)) : '',
+          FISCAL_XML_STATUSES[document.status],
+          document.key ?? '',
+          path,
+        ])
+      );
+      attachments.push(csvCells([...fields, 'autorizacao', xmlOrigin, path, 'Incluído']));
+    }
+    if (bundle) {
+      if (bundle.consulta_completa)
+        attachments.push(
+          csvCells([
+            ...fields,
+            'historico_eventos',
+            'Focus',
+            '',
+            'Inclui somente arquivos localizados; cobertura histórica não verificada',
+          ])
+        );
+      const pdf = bundle.arquivos.some((f) => f.extensao === 'pdf');
+      const pending = bundle.pendencias.filter(
+        (p) => !(p === 'xml_autorizacao_indisponivel' && xml)
+      );
+      if (!bundle.consulta_completa && !pending.includes('consulta_focus_indisponivel'))
+        pending.push('consulta_focus_indisponivel');
+      if (pending.length) {
+        const explain = (code: string) =>
+          (
+            ({
+              consulta_focus_indisponivel: 'não foi possível confirmar a lista na Focus',
+              anexos_nao_conferidos: 'um ou mais links não puderam ser validados',
+              xml_autorizacao_indisponivel: 'XML de autorização indisponível',
+              xml_cancelamento_indisponivel: 'XML de cancelamento indisponível',
+              xml_encerramento_indisponivel: 'XML de encerramento indisponível',
+              autorizacao_divergente: 'a Focus forneceu mais de um XML de autorização diferente',
+              limite_anexos: 'limite de tempo, quantidade ou tamanho atingido',
+            }) as Record<string, string>
+          )[code] ?? 'falha ao ler um arquivo da Focus';
+        for (const reason of new Set(pending.map(explain)))
+          failures.push(label + ': ' + reason + '.');
+      }
+      if (!pdf && bundle.consulta_completa)
+        attachments.push(csvCells([...fields, 'pdf', 'Focus', '', 'Não informado pela Focus']));
+      let n = 0;
+      for (const file of bundle.arquivos) {
+        if (file.categoria === 'autorizacao') continue;
+        if (!/^[a-z0-9_]{1,80}$/.test(file.categoria)) {
+          failures.push(label + ': identificação de anexo inválida.');
+          continue;
+        }
+        const attachmentPath =
+          document.kind + '/' + stem + '/' + file.categoria + '-' + ++n + '.' + file.extensao;
+        let blob: Blob;
+        try {
+          blob = focusBlob(file);
+        } catch {
+          failures.push(label + ': anexo recebido em formato inválido.');
+          continue;
+        }
+        await pushBlob(attachmentPath, blob);
+        attachments.push(
+          csvCells([...fields, file.categoria, 'Focus', attachmentPath, 'Incluído'])
+        );
+      }
+    }
+    onProgress(++processed);
   }
-  addFile('documentos.csv', new TextEncoder().encode('\uFEFF' + rows.join('\r\n') + '\r\n'));
+  if (failures.length) {
+    archive.terminate();
+    throw new FiscalExportError([...new Set(failures)]);
+  }
+  if (!names.size) {
+    archive.terminate();
+    throw new FiscalExportError(['Nenhum documento selecionado.']);
+  }
+  const toCsv = (lines: string[]) =>
+    new TextEncoder().encode('\uFEFF' + lines.join('\r\n') + '\r\n');
+  addFile('documentos.csv', toCsv(rows));
+  if (options.arquivosFocus) addFile('arquivos-focus.csv', toCsv(attachments));
   archive.end();
-  saveBlob(new Blob(parts, { type: 'application/zip' }), `xml-contabilidade-${periodLabel}.zip`);
+  const fileLabel = options.arquivosFocus ? periodLabel + '-focus' : periodLabel;
+  saveBlob(new Blob(parts, { type: 'application/zip' }), 'xml-contabilidade-' + fileLabel + '.zip');
 }
