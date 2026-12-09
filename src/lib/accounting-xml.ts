@@ -1,3 +1,4 @@
+import { fiscalAuthorizationTime } from '../../supabase/functions/_shared/mdfe-xml-protocol';
 import { supabase } from '@/integrations/supabase/client';
 
 const TIME_ZONE = 'America/Sao_Paulo';
@@ -25,6 +26,7 @@ export interface FiscalXmlDocument {
   status: FiscalStatus;
   data_autorizacao: string | null;
   xml_storage_path: string | null;
+  monthUnconfirmed?: boolean;
 }
 
 export function currentAccountingMonth() {
@@ -46,6 +48,13 @@ function monthBounds(month: string) {
 
 async function listByKind(kind: FiscalXmlKind, month: string, signal: AbortSignal) {
   const { start, end } = monthBounds(month);
+  // O webhook legado gravava o relógio de Brasília como UTC. Apenas estas
+  // duas janelas podem mudar a competência por causa desse deslocamento.
+  const startMs = Date.parse(start);
+  const endMs = Date.parse(end);
+  const legacyOffsetMs = 3 * 3600_000;
+  const earliest = new Date(startMs - legacyOffsetMs).toISOString();
+  const endWindow = endMs - legacyOffsetMs;
   const documents: FiscalXmlDocument[] = [];
   const fields = 'id, ref, serie, numero, status, data_autorizacao, xml_storage_path' as const;
 
@@ -57,7 +66,7 @@ async function listByKind(kind: FiscalXmlKind, month: string, signal: AbortSigna
             .select(`${fields}, key:chave_cte`)
             .in('status', ['authorized', 'cancelled'])
             .eq('ambiente', 'prod')
-            .gte('data_autorizacao', start)
+            .gte('data_autorizacao', earliest)
             .lt('data_autorizacao', end)
             .order('data_autorizacao', { ascending: false })
             .order('id')
@@ -68,7 +77,7 @@ async function listByKind(kind: FiscalXmlKind, month: string, signal: AbortSigna
             .select(`${fields}, key:chave_mdfe`)
             .in('status', ['authorized', 'encerrado', 'cancelled'])
             .eq('ambiente', 'prod')
-            .gte('data_autorizacao', start)
+            .gte('data_autorizacao', earliest)
             .lt('data_autorizacao', end)
             .order('data_autorizacao', { ascending: false })
             .order('id')
@@ -79,7 +88,28 @@ async function listByKind(kind: FiscalXmlKind, month: string, signal: AbortSigna
     for (const row of page.data) {
       const { status } = row;
       if (status === 'authorized' || status === 'cancelled' || status === 'encerrado') {
-        documents.push({ ...row, kind, status });
+        const document = { ...row, kind, status };
+        const stored = Date.parse(row.data_autorizacao ?? '');
+        if (stored >= startMs && stored < endWindow) {
+          documents.push(document);
+          continue;
+        }
+        signal.throwIfAborted();
+        let authorized: string | null = null;
+        if (row.xml_storage_path) {
+          try {
+            const xml = await downloadXml(document);
+            authorized = fiscalAuthorizationTime(await xml.text(), kind);
+          } catch {
+            // O documento continua visível para conferência se o arquivo não puder ser lido.
+          }
+        }
+        signal.throwIfAborted();
+        if (!authorized) {
+          documents.push({ ...document, monthUnconfirmed: true, data_autorizacao: null });
+        } else if (Date.parse(authorized) >= startMs && Date.parse(authorized) < endMs) {
+          documents.push({ ...document, data_autorizacao: authorized });
+        }
       }
     }
     if (page.data.length < PAGE_SIZE) return documents;
@@ -91,7 +121,11 @@ export async function listFiscalXmls(month: string, filter: FiscalXmlFilter, sig
   const groups = await Promise.all(kinds.map((kind) => listByKind(kind, month, signal)));
   return groups
     .flat()
-    .sort((a, b) => Date.parse(b.data_autorizacao ?? '') - Date.parse(a.data_autorizacao ?? ''));
+    .sort(
+      (a, b) =>
+        (b.data_autorizacao ? Date.parse(b.data_autorizacao) : 0) -
+        (a.data_autorizacao ? Date.parse(a.data_autorizacao) : 0)
+    );
 }
 
 export function fiscalXmlId(document: FiscalXmlDocument) {
@@ -131,6 +165,8 @@ export async function exportFiscalXmls(
   month: string,
   onProgress: (completed: number) => void
 ) {
+  if (documents.some((doc) => doc.monthUnconfirmed))
+    throw new Error('Competência fiscal pendente de conferência.');
   const { zip } = await import('fflate');
   const entries: Record<string, Uint8Array> = {};
   let bytes = 0;

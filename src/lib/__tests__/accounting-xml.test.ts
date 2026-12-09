@@ -59,9 +59,59 @@ describe('XMLs para contabilidade', () => {
     expect(fromTable).toHaveBeenCalledExactlyOnceWith('mdfe_emissions');
     expect(query.in).toHaveBeenCalledWith('status', ['authorized', 'encerrado', 'cancelled']);
     expect(query.eq).toHaveBeenCalledWith('ambiente', 'prod');
-    expect(query.gte).toHaveBeenCalledWith('data_autorizacao', '2026-12-01T00:00:00-03:00');
+    expect(query.gte).toHaveBeenCalledWith('data_autorizacao', '2026-12-01T00:00:00.000Z');
     expect(query.lt).toHaveBeenCalledWith('data_autorizacao', '2027-01-01T00:00:00-03:00');
   });
+
+  it.each(['cte', 'mdfe'] as const)(
+    'classifica %s pelo protocolo nos dois lados da virada',
+    async (kind) => {
+      const template = kind === 'cte' ? cte : mdfe;
+      const fixtures = [
+        // Mesma data gravada: um registro legado pertence a dezembro, o UTC correto a novembro.
+        ['legacy', '2026-12-01T00:15:00Z', '2026-12-01T00:15:00-03:00'],
+        ['utc', '2026-12-01T00:15:00Z', '2026-11-30T21:15:00-03:00'],
+        ['last', '2027-01-01T02:59:59Z', '2026-12-31T23:59:59-03:00'],
+        ['next', '2027-01-01T00:00:00Z', '2027-01-01T00:00:00-03:00'],
+        ['missing', '2027-01-01T01:00:00Z', ''],
+      ];
+      const rows = fixtures.map(([id, stored, receipt]) => ({
+        ...template,
+        id,
+        data_autorizacao: stored,
+        xml_storage_path: receipt ? `${kind}-documents/${id}.xml` : null,
+      }));
+      const query = {
+        select: vi.fn().mockReturnThis(),
+        in: vi.fn().mockReturnThis(),
+        eq: vi.fn().mockReturnThis(),
+        gte: vi.fn().mockReturnThis(),
+        lt: vi.fn().mockReturnThis(),
+        order: vi.fn().mockReturnThis(),
+        range: vi.fn().mockReturnThis(),
+        abortSignal: vi.fn().mockResolvedValue({ data: rows, error: null }),
+      };
+      fromTable.mockReturnValue(query);
+      fromBucket.mockReturnValue({ download });
+      download.mockImplementation(async (path: string) => {
+        const receipt = fixtures.find(([id]) => path === id + '.xml')?.[2];
+        const tag = kind === 'cte' ? 'protCTe' : 'protMDFe';
+        return {
+          data: new Blob([
+            `<${tag}><infProt><dhRecbto>${receipt}</dhRecbto><cStat>100</cStat></infProt></${tag}>`,
+          ]),
+          error: null,
+        };
+      });
+      const result = await listFiscalXmls('2026-12', kind, new AbortController().signal);
+      expect(result.map((doc) => doc.id)).toEqual(['last', 'legacy', 'missing']);
+      expect(result[1].data_autorizacao).toBe('2026-12-01T03:15:00.000Z');
+      expect(result[2].monthUnconfirmed).toBe(true);
+      await expect(exportFiscalXmls([result[2]], '2026-12', vi.fn())).rejects.toThrow(
+        'Competência'
+      );
+    }
+  );
 
   it('arquiva os bytes originais e resolve caminhos do Storage de ambas as famílias', async () => {
     fromBucket.mockReturnValue({ download });

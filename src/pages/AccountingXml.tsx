@@ -60,8 +60,10 @@ function FiscalXmlList({
   const pageCount = Math.max(1, Math.ceil(documents.length / PAGE_SIZE));
   const currentPage = Math.min(page, pageCount - 1);
   const visible = documents.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE);
-  const available = visible.filter((document) => document.xml_storage_path).map(fiscalXmlId);
-  const downloadable = documents.filter((doc) => doc.xml_storage_path);
+  const available = visible
+    .filter((document) => document.xml_storage_path && !document.monthUnconfirmed)
+    .map(fiscalXmlId);
+  const downloadable = documents.filter((doc) => doc.xml_storage_path && !doc.monthUnconfirmed);
   const selected = downloadable.filter((doc) => selection.has(fiscalXmlId(doc)));
   const checkedCount = available.filter((id) => selection.has(id)).length;
 
@@ -163,8 +165,10 @@ function FiscalXmlList({
                   <TableCell>
                     <Checkbox
                       aria-label={`Selecionar ${type} série ${doc.serie} número ${doc.numero}`}
-                      disabled={busy || !doc.xml_storage_path}
-                      checked={Boolean(doc.xml_storage_path && selection.has(id))}
+                      disabled={busy || !doc.xml_storage_path || doc.monthUnconfirmed}
+                      checked={Boolean(
+                        doc.xml_storage_path && !doc.monthUnconfirmed && selection.has(id)
+                      )}
                       onCheckedChange={(checked) => select([id], checked === true)}
                     />
                   </TableCell>
@@ -173,6 +177,7 @@ function FiscalXmlList({
                     {doc.serie} / {doc.numero}
                   </TableCell>
                   <TableCell>
+                    {doc.monthUnconfirmed && 'Competência a conferir'}
                     {doc.data_autorizacao &&
                       authorizationDate.format(new Date(doc.data_autorizacao))}
                   </TableCell>
