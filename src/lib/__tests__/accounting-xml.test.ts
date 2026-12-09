@@ -8,14 +8,15 @@ import {
   type FiscalXmlDocument,
 } from '../accounting-xml';
 
-const { fromTable, fromBucket, download } = vi.hoisted(() => ({
+const { fromTable, fromBucket, download, invoke } = vi.hoisted(() => ({
   fromTable: vi.fn(),
   fromBucket: vi.fn(),
   download: vi.fn(),
+  invoke: vi.fn(),
 }));
 
 vi.mock('@/integrations/supabase/client', () => ({
-  supabase: { from: fromTable, storage: { from: fromBucket } },
+  supabase: { from: fromTable, storage: { from: fromBucket }, functions: { invoke } },
 }));
 
 const cte: FiscalXmlDocument = {
@@ -127,7 +128,7 @@ describe('XMLs para contabilidade', () => {
       expect(result[1].data_autorizacao).toBe('2026-12-01T03:15:00.000Z');
       expect(result[2].monthUnconfirmed).toBe(true);
       await expect(exportFiscalXmls([result[2]], '2026-12', vi.fn())).rejects.toThrow(
-        'Competência'
+        /competência/i
       );
     }
   );
@@ -181,5 +182,85 @@ describe('XMLs para contabilidade', () => {
 
     await expect(exportFiscalXmls([cte, mdfe], '2026-12', vi.fn())).rejects.toThrow('MDF-e 1/12');
     expect(createUrl).not.toHaveBeenCalled();
+  });
+  function downloadedZip() {
+    const anchor = { click: vi.fn(), remove: vi.fn(), href: '', download: '' };
+    vi.stubGlobal('document', { body: { appendChild: vi.fn() }, createElement: () => anchor });
+    vi.stubGlobal('window', {
+      document: globalThis.document,
+      setTimeout: (fn: () => void) => fn(),
+    });
+    return { anchor, save: vi.spyOn(URL, 'createObjectURL') };
+  }
+
+  it('consulta a Focus só se o XML não abre no Storage, sem aceitar XML de encerramento como autorização', async () => {
+    fromBucket.mockReturnValue({ download });
+    download.mockResolvedValue({ data: null, error: new Error('HTTP 400') });
+    invoke.mockResolvedValue({
+      error: null,
+      data: {
+        consulta_completa: true,
+        pendencias: [],
+        arquivos: [
+          { categoria: 'autorizacao', extensao: 'xml', base64: btoa('<mdfeProc/>') },
+          { categoria: 'encerramento', extensao: 'xml', base64: btoa('<procEventoMDFe/>') },
+        ],
+      },
+    });
+    const { save } = downloadedZip();
+    await exportFiscalXmls([mdfe], '2026-10', vi.fn());
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(invoke.mock.calls[0][1].body).toEqual({
+      tipo: 'mdfe',
+      modo: 'autorizacao',
+      id: mdfe.id,
+    });
+    const files = unzipSync(new Uint8Array(await (save.mock.calls[0][0] as Blob).arrayBuffer()));
+    expect(Object.keys(files)).toEqual(['mdfe/mdfe-id.xml', 'documentos.csv']);
+    expect(strFromU8(files['mdfe/mdfe-id.xml'])).toBe('<mdfeProc/>');
+  });
+
+  it('inclui PDF, evento e manifesto da Focus com uma consulta por documento selecionado', async () => {
+    invoke.mockResolvedValue({
+      error: null,
+      data: {
+        consulta_completa: true,
+        pendencias: [],
+        arquivos: [
+          { categoria: 'autorizacao', extensao: 'xml', base64: btoa('<mdfeProc/>') },
+          { categoria: 'damdfe', extensao: 'pdf', base64: btoa('%PDF-1.7') },
+          { categoria: 'encerramento', extensao: 'xml', base64: btoa('<procEventoMDFe/>') },
+        ],
+      },
+    });
+    const { save, anchor } = downloadedZip();
+    await exportFiscalXmls([mdfe], '2026-10', vi.fn(), { arquivosFocus: true });
+    expect(invoke.mock.calls[0][1].body.modo).toBe('todos');
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(fromBucket).not.toHaveBeenCalled();
+    expect(anchor.download).toBe('xml-contabilidade-2026-10-focus.zip');
+    const files = unzipSync(new Uint8Array(await (save.mock.calls[0][0] as Blob).arrayBuffer()));
+    expect(strFromU8(files['mdfe/mdfe-id/damdfe-1.pdf'])).toBe('%PDF-1.7');
+    expect(strFromU8(files['mdfe/mdfe-id/encerramento-2.xml'])).toBe('<procEventoMDFe/>');
+    const manifest = strFromU8(files['arquivos-focus.csv']);
+    expect(manifest.trim().split('\r\n')).toHaveLength(5);
+    expect(manifest).toContain('cobertura histórica não verificada');
+  });
+
+  it('mostra todas as falhas sem emitir um ZIP parcial', async () => {
+    fromBucket.mockReturnValue({ download });
+    download.mockResolvedValue({ data: null, error: new Error('HTTP 400') });
+    invoke.mockResolvedValue({ error: new Error('indisponível') });
+    const save = vi.spyOn(URL, 'createObjectURL');
+    const one = { ...cte, numero: 45 };
+    const two = { ...mdfe, numero: 17 };
+    await expect(exportFiscalXmls([one, two], '2026', vi.fn())).rejects.toMatchObject({
+      pendencias: [
+        'Não foi possível baixar o XML de CT-e 1/45.',
+        'Não foi possível baixar o XML de MDF-e 1/17.',
+      ],
+    });
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(save).not.toHaveBeenCalled();
   });
 });
