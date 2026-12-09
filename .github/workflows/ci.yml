@@ -16,39 +16,37 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Identify documentation-only pull requests
+        id: changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if git diff --no-renames --quiet "$BASE_SHA...$HEAD_SHA" -- . ':(exclude,glob)docs/**/*.md'; then
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            if [ "$status" -ne 1 ]; then exit "$status"; fi
+          fi
 
       - uses: actions/setup-node@v4
+        if: steps.changes.outputs.docs_only != 'true'
         with:
           node-version: "24"
           cache: "npm"
 
       - run: npm ci
+        if: steps.changes.outputs.docs_only != 'true'
 
       - run: npx tsc --noEmit
+        if: steps.changes.outputs.docs_only != 'true'
 
       - run: npm run lint
+        if: steps.changes.outputs.docs_only != 'true'
 
       - run: npm run build
-
-  # Valida migrations via Session pooler (IPv4). Requer secret SUPABASE_DB_URL.
-  # Obtenha em: Supabase Dashboard → Connect → Session pooler (porta 5432)
-  supabase-migrate-check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    env:
-      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-    # Valida migrations se SUPABASE_DB_URL estiver definido.
-    # Se o secret não existir, este job roda mas a etapa de validação falhará gracefully.
-    # PRs de forks: secret vazio → validação skipped.
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-
-      - name: Validate Supabase migrations
-        if: env.SUPABASE_DB_URL != ''
-        timeout-minutes: 5
-        run: |
-          npx supabase db push --db-url "$SUPABASE_DB_URL" --dry-run
+        if: steps.changes.outputs.docs_only != 'true'

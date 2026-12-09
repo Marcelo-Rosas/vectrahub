@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Supabase migrations
+
+on:
+  push:
+    branches: [main, master, develop, feat/*]
+    paths:
+      - 'supabase/migrations/**'
+      - 'supabase/config.toml'
+      - '.github/workflows/supabase-migrations.yml'
+  pull_request:
+    branches: [main, master, develop, feat/*]
+    paths:
+      - 'supabase/migrations/**'
+      - 'supabase/config.toml'
+      - '.github/workflows/supabase-migrations.yml'
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  supabase-migrate-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+    # Valida migrations se SUPABASE_DB_URL estiver definido.
+    # Se o secret não existir, este job roda mas a etapa de validação falhará gracefully.
+    # PRs de forks: secret vazio → validação skipped.
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Validate Supabase migrations
+        if: env.SUPABASE_DB_URL != ''
+        timeout-minutes: 5
+        run: |
+          npx supabase db push --db-url "$SUPABASE_DB_URL" --dry-run
