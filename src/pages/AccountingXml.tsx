@@ -25,6 +25,9 @@ import {
 import { useAuth } from '@/hooks/useAuth';
 import {
   currentAccountingMonth,
+  monthPeriod,
+  validPeriod,
+  type AccountingPeriod,
   exportFiscalXmls,
   fiscalXmlId,
   FISCAL_XML_STATUSES,
@@ -37,22 +40,25 @@ const PAGE_SIZE = 50;
 const authorizationDate = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo' });
 
 function FiscalXmlList({
-  month,
+  period,
+  annual,
   filter,
   onExportingChange,
 }: {
-  month: string;
+  period: AccountingPeriod;
+  annual: boolean;
   filter: FiscalXmlFilter;
   onExportingChange: (exporting: boolean) => void;
 }) {
   const { user } = useAuth();
   const query = useQuery({
-    queryKey: ['accounting-xml', user?.id, month, filter],
-    queryFn: ({ signal }) => listFiscalXmls(month, filter, signal),
+    queryKey: ['accounting-xml', user?.id, period, filter],
+    queryFn: ({ signal }) => listFiscalXmls(period, filter, signal),
     enabled: Boolean(user),
     staleTime: 0,
   });
   const [selection, setSelection] = useState<Set<string>>(new Set());
+  const [selectAll, setSelectAll] = useState(annual);
   const [page, setPage] = useState(0);
   const [progress, setProgress] = useState<number | null>(null);
   const busy = progress !== null;
@@ -64,14 +70,14 @@ function FiscalXmlList({
     .filter((document) => document.xml_storage_path && !document.monthUnconfirmed)
     .map(fiscalXmlId);
   const downloadable = documents.filter((doc) => doc.xml_storage_path && !doc.monthUnconfirmed);
-  const selected = downloadable.filter((doc) => selection.has(fiscalXmlId(doc)));
-  const checkedCount = available.filter((id) => selection.has(id)).length;
+  const selected = downloadable.filter((doc) => selectAll !== selection.has(fiscalXmlId(doc)));
+  const checkedCount = available.filter((id) => selectAll !== selection.has(id)).length;
 
   function select(ids: string[], checked: boolean) {
     setSelection((previous) => {
       const next = new Set(previous);
       for (const id of ids) {
-        if (checked) next.add(id);
+        if (checked !== selectAll) next.add(id);
         else next.delete(id);
       }
       return next;
@@ -82,7 +88,11 @@ function FiscalXmlList({
     onExportingChange(true);
     setProgress(0);
     try {
-      await exportFiscalXmls(selected, month, setProgress);
+      await exportFiscalXmls(
+        selected,
+        annual ? period.start.slice(0, 4) : period.start + '_a_' + period.end,
+        setProgress
+      );
       toast.success('ZIP de XMLs gerado.');
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Não foi possível gerar o ZIP.');
@@ -117,14 +127,20 @@ function FiscalXmlList({
           <Button
             variant="outline"
             disabled={busy || selected.length === downloadable.length}
-            onClick={() => select(downloadable.map(fiscalXmlId), true)}
+            onClick={() => {
+              setSelectAll(true);
+              setSelection(new Set());
+            }}
           >
             Selecionar todos os XMLs
           </Button>
           <Button
             variant="outline"
             disabled={!selected.length || busy}
-            onClick={() => setSelection(new Set())}
+            onClick={() => {
+              setSelectAll(false);
+              setSelection(new Set());
+            }}
           >
             Limpar seleção
           </Button>
@@ -167,7 +183,9 @@ function FiscalXmlList({
                       aria-label={`Selecionar ${type} série ${doc.serie} número ${doc.numero}`}
                       disabled={busy || !doc.xml_storage_path || doc.monthUnconfirmed}
                       checked={Boolean(
-                        doc.xml_storage_path && !doc.monthUnconfirmed && selection.has(id)
+                        doc.xml_storage_path &&
+                        !doc.monthUnconfirmed &&
+                        selectAll !== selection.has(id)
                       )}
                       onCheckedChange={(checked) => select([id], checked === true)}
                     />
@@ -219,7 +237,10 @@ function FiscalXmlList({
 }
 
 export default function AccountingXml() {
-  const [month, setMonth] = useState(currentAccountingMonth);
+  const [custom, setCustom] = useState(() => monthPeriod(currentAccountingMonth()));
+  const [annual, setAnnual] = useState(false);
+  const [year, setYear] = useState(() => currentAccountingMonth().slice(0, 4));
+  const period = annual ? { start: year + '-01-01', end: year + '-12-31' } : custom;
   const [filter, setFilter] = useState<FiscalXmlFilter>('all');
   const [exporting, setExporting] = useState(false);
 
@@ -229,20 +250,50 @@ export default function AccountingXml() {
         <header>
           <h1 className="text-2xl font-bold tracking-tight">XMLs para contabilidade</h1>
           <p className="text-sm text-muted-foreground">
-            Selecione XMLs de autorização de CT-e e MDF-e de produção para baixar em um ZIP.
+            Selecione XMLs de autorização de CT-e e MDF-e de produção e baixe um ZIP com os arquivos
+            e a planilha CSV.
           </p>
         </header>
         <div className="flex flex-wrap gap-4">
-          <div className="space-y-2">
-            <Label htmlFor="accounting-month">Mês de autorização</Label>
-            <Input
-              id="accounting-month"
-              type="month"
-              value={month}
+          <div className="flex items-center gap-2">
+            <Checkbox
+              id="annual"
+              checked={annual}
               disabled={exporting}
-              onChange={(event) => setMonth(event.target.value)}
+              onCheckedChange={(v) => {
+                setAnnual(v === true);
+                if (v === true) setFilter('all');
+              }}
             />
+            <Label htmlFor="annual">Todos os XMLs do ano</Label>
           </div>
+          {annual ? (
+            <div className="space-y-2">
+              <Label htmlFor="year">Ano de autorização</Label>
+              <Input
+                id="year"
+                type="number"
+                min="2000"
+                max="9999"
+                value={year}
+                disabled={exporting}
+                onChange={(e) => setYear(e.target.value)}
+              />
+            </div>
+          ) : (
+            (['start', 'end'] as const).map((field) => (
+              <div key={field} className="space-y-2">
+                <Label htmlFor={field}>{field === 'start' ? 'Data inicial' : 'Data final'}</Label>
+                <Input
+                  type="date"
+                  id={field}
+                  value={custom[field]}
+                  disabled={exporting}
+                  onChange={(e) => setCustom({ ...custom, [field]: e.target.value })}
+                />
+              </div>
+            ))
+          )}
           <div className="space-y-2">
             <Label htmlFor="accounting-type">Tipo de documento</Label>
             <Select
@@ -261,15 +312,16 @@ export default function AccountingXml() {
             </Select>
           </div>
         </div>
-        {/^[2-9]\d{3}-(0[1-9]|1[0-2])$/.test(month) ? (
+        {validPeriod(period) ? (
           <FiscalXmlList
-            key={`${month}:${filter}`}
-            month={month}
+            key={`${annual}:${period.start}:${period.end}:${filter}`}
+            period={period}
+            annual={annual}
             filter={filter}
             onExportingChange={setExporting}
           />
         ) : (
-          <p>Selecione o mês de autorização.</p>
+          <p>Informe um período válido. A data final deve ser igual ou posterior à inicial.</p>
         )}
       </div>
     </MainLayout>
