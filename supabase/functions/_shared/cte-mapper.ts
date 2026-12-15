@@ -456,6 +456,14 @@ export function buildCtePayload(input: BuildCteInput): BuildCteResult {
     // === vPrest ===
     valor_total: valorTotal,
     valor_receber: valorReceber,
+    // Reforma tributária (CT-e 4.00 / NT 2025.001): SEFAZ valida vRec ≤ vTotDFe.
+    // Sem valor_total_dfe o XML sai sem vTotDFe e a regra compara com 0 → rejeição 531
+    // "Valor a receber deve ser menor ou igual Valor da Prestação" (COT-2026-12-0014;
+    // reproduzido e validado na Focus homologação em 15/12/2026).
+    valor_total_dfe: valorTotal,
+    // Focus lê Comp em `componentes_valor` (nome/valor). `componentes_valor_servico`
+    // não é lido pela Focus — mantido porque OrderCteTab lê de payload_sent.
+    componentes_valor: componentes,
     componentes_valor_servico: componentes,
 
     // === ICMS (CST 00 — tributação normal LP) ===
