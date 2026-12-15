@@ -39,6 +39,7 @@ import {
   catalogProductLines,
   FAIR_SMALL_CATALOG_SKUS,
   fullKitBoxTypes,
+  productHasWeightStack,
   resolveSelectedBoxTypes,
   searchShipperCatalog,
   type CatalogQuoteLine,
@@ -92,16 +93,46 @@ type LineDraft = CatalogQuoteLine & { key: string };
 
 const inputMobile = 'h-12 text-base touch-manipulation md:h-10 md:text-sm';
 
-function lineSignature(sku: string, boxTypes?: string[]): string {
+function lineSignature(sku: string, boxTypes?: string[], includeWeightStack?: boolean): string {
   const types = boxTypes?.slice().sort().join(',') ?? 'FULL';
-  return `${sku}::${types}`;
+  const stack = includeWeightStack ? '+BAT' : '';
+  return `${sku}::${types}${stack}`;
 }
 
+ cursor/sku-weight-stack-batteries-5354
+function pickDefaultLotacaoTableId(
+  tables: {
+    id: string;
+    active: boolean | null;
+    modality: string | null;
+    methodology?: string | null;
+  }[]
+): string {
+  const pool = tables.filter(
+    (t) => t.active && t.modality === 'lotacao' && t.methodology !== 'fracionado_parceiro'
+  );
+  const lot = pool.find((t) => t.methodology === 'lotacao');
+  return lot?.id || pool[0]?.id || '';
+}
+
+function volumeLabel(
+  entry: ShipperProductCatalogEntry,
+  selectedBoxTypes?: string[],
+  includeWeightStack?: boolean
+): string {
+
 function volumeLabel(entry: ShipperProductCatalogEntry, selectedBoxTypes?: string[]): string {
+ main
   const types = resolveSelectedBoxTypes(entry, { selectedBoxTypes });
   const all = fullKitBoxTypes(entry);
-  if (types.length === all.length) return `${types.length} vol · completo`;
-  return `vol ${types.join(', ')} (${types.length}/${all.length})`;
+  const frameLabel =
+    types.length === all.length
+      ? `${types.length} vol frame`
+      : `vol ${types.join(', ')} (${types.length}/${all.length})`;
+  if (includeWeightStack && productHasWeightStack(entry)) {
+    return `${frameLabel} + baterias`;
+  }
+  return frameLabel;
 }
 
 export function FairQuoteCalculator() {
@@ -139,6 +170,7 @@ export function FairQuoteCalculator() {
   const [pickerInitial, setPickerInitial] = useState<{
     boxTypes?: string[];
     quantity?: number;
+    includeWeightStack?: boolean;
   }>({});
 
   const [setupOpen, setSetupOpen] = useState(true);
@@ -200,11 +232,19 @@ export function FairQuoteCalculator() {
     () =>
       aggregateCatalogQuoteLines(
         catalog,
+ cursor/sku-weight-stack-batteries-5354
+        lines.map(({ sku, quantity, selectedBoxTypes, includeWeightStack }) => ({
+          sku,
+          quantity,
+          selectedBoxTypes,
+          includeWeightStack,
+
         lines.map(({ sku, quantity, selectedBoxTypes, stackWeightKg }) => ({
           sku,
           quantity,
           selectedBoxTypes,
           stackWeightKg,
+ main
         }))
       ),
     [catalog, lines]
@@ -282,7 +322,7 @@ export function FairQuoteCalculator() {
 
   const openKitPicker = (
     entry: ShipperProductCatalogEntry,
-    initial?: { boxTypes?: string[]; quantity?: number }
+    initial?: { boxTypes?: string[]; quantity?: number; includeWeightStack?: boolean }
   ) => {
     setPickerProduct(entry);
     setPickerInitial(initial ?? {});
@@ -298,10 +338,12 @@ export function FairQuoteCalculator() {
     openKitPicker(hit);
   };
 
-  const confirmKit = ({ sku, quantity, selectedBoxTypes }: KitPickerResult) => {
-    const sig = lineSignature(sku, selectedBoxTypes);
+  const confirmKit = ({ sku, quantity, selectedBoxTypes, includeWeightStack }: KitPickerResult) => {
+    const sig = lineSignature(sku, selectedBoxTypes, includeWeightStack);
     setLines((prev) => {
-      const existing = prev.find((l) => lineSignature(l.sku, l.selectedBoxTypes) === sig);
+      const existing = prev.find(
+        (l) => lineSignature(l.sku, l.selectedBoxTypes, l.includeWeightStack) === sig
+      );
       if (existing) {
         return prev.map((l) =>
           l.key === existing.key ? { ...l, quantity: l.quantity + quantity } : l
@@ -317,6 +359,7 @@ export function FairQuoteCalculator() {
           sku,
           quantity,
           selectedBoxTypes: isFullKit ? undefined : selectedBoxTypes,
+          includeWeightStack: includeWeightStack || undefined,
         },
       ];
     });
@@ -463,11 +506,19 @@ export function FairQuoteCalculator() {
         destination,
         km: parseFloat(kmDistance.replace(',', '.')) || 0,
         cargoValue,
+ cursor/sku-weight-stack-batteries-5354
+        lines: lines.map(({ sku, quantity, selectedBoxTypes, includeWeightStack }) => ({
+          sku,
+          quantity,
+          selectedBoxTypes,
+          includeWeightStack,
+
         lines: lines.map(({ sku, quantity, selectedBoxTypes, stackWeightKg }) => ({
           sku,
           quantity,
           selectedBoxTypes,
           stackWeightKg,
+ main
         })),
         weightKg: aggregate.weightKg,
         volumeM3: aggregate.volumeM3,
@@ -912,9 +963,16 @@ export function FairQuoteCalculator() {
               {lines.map((line) => {
                 const p = catalog.get(line.sku);
                 const resolved = p
-                  ? aggregateLineFromProduct(p, line.sku, line.quantity, line.selectedBoxTypes)
+                  ? aggregateLineFromProduct(
+                      p,
+                      line.sku,
+                      line.quantity,
+                      line.selectedBoxTypes,
+                      line.includeWeightStack
+                    )
                   : null;
-                const isPartial = Boolean(line.selectedBoxTypes?.length);
+                const isPartial =
+                  Boolean(line.selectedBoxTypes?.length) || Boolean(line.includeWeightStack);
 
                 return (
                   <li
@@ -932,7 +990,7 @@ export function FairQuoteCalculator() {
                           </span>
                           {p && (
                             <Badge variant="secondary" className="font-mono text-[10px]">
-                              {volumeLabel(p, line.selectedBoxTypes)}
+                              {volumeLabel(p, line.selectedBoxTypes, line.includeWeightStack)}
                             </Badge>
                           )}
                         </div>
@@ -966,7 +1024,7 @@ export function FairQuoteCalculator() {
                       </div>
                     </div>
 
-                    {p && p.boxTypes.length > 1 && (
+                    {p && (p.boxTypes.length > 1 || productHasWeightStack(p)) && (
                       <button
                         type="button"
                         className={cn(
@@ -977,6 +1035,7 @@ export function FairQuoteCalculator() {
                           openKitPicker(p, {
                             boxTypes: line.selectedBoxTypes ?? fullKitBoxTypes(p),
                             quantity: line.quantity,
+                            includeWeightStack: line.includeWeightStack,
                           })
                         }
                       >
@@ -1068,6 +1127,7 @@ export function FairQuoteCalculator() {
         onConfirm={confirmKit}
         initialBoxTypes={pickerInitial.boxTypes}
         initialQuantity={pickerInitial.quantity}
+        initialIncludeWeightStack={pickerInitial.includeWeightStack}
       />
 
       {/* Desktop: barra inline — não bloqueia scroll */}
