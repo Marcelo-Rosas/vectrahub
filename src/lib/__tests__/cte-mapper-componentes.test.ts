@@ -44,7 +44,7 @@ const client = {
 type Comp = { nome: string; valor: number };
 const soma = (c: Comp[]) => Number(c.reduce((s, x) => s + x.valor, 0).toFixed(2));
 
-describe('buildCtePayload — componentes_valor_servico (rejeição SEFAZ 531, COT-2026-12-0014)', () => {
+describe('buildCtePayload — vPrest (rejeição SEFAZ 531, COT-2026-12-0014)', () => {
   it('sem pricing_breakdown: envia componente único igual ao valor da prestação', () => {
     const quote = {
       id: 'q1',
@@ -59,7 +59,7 @@ describe('buildCtePayload — componentes_valor_servico (rejeição SEFAZ 531, C
 
     const { payload } = buildCtePayload({ quote, shipper, client, serie: 1, numero: 59, vectra });
     const p = payload as Record<string, unknown>;
-    const comps = p.componentes_valor_servico as Comp[];
+    const comps = p.componentes_valor as Comp[];
 
     expect(comps.length).toBeGreaterThan(0);
     expect(soma(comps)).toBe(p.valor_total);
@@ -79,7 +79,7 @@ describe('buildCtePayload — componentes_valor_servico (rejeição SEFAZ 531, C
 
     const { payload } = buildCtePayload({ quote, shipper, client, serie: 1, numero: 60, vectra });
     const p = payload as Record<string, unknown>;
-    expect(soma(p.componentes_valor_servico as Comp[])).toBe(p.valor_total);
+    expect(soma(p.componentes_valor as Comp[])).toBe(p.valor_total);
   });
 
   it('componentes que somam o valor da prestação: mantém o detalhamento', () => {
@@ -95,8 +95,28 @@ describe('buildCtePayload — componentes_valor_servico (rejeição SEFAZ 531, C
 
     const { payload } = buildCtePayload({ quote, shipper, client, serie: 1, numero: 61, vectra });
     const p = payload as Record<string, unknown>;
-    const comps = p.componentes_valor_servico as Comp[];
+    const comps = p.componentes_valor as Comp[];
     expect(comps.map((c) => c.nome)).toEqual(['FRETE PESO', 'PEDAGIO']);
     expect(soma(comps)).toBe(p.valor_total);
+  });
+});
+
+describe('buildCtePayload — vTotDFe (reforma tributária)', () => {
+  it('envia valor_total_dfe = valor da prestação (sem ele SEFAZ compara vRec com 0 → 531)', () => {
+    const quote = {
+      id: 'q4',
+      quote_code: 'COT-2026-12-0014',
+      cargo_value: 156322.11,
+      value: 6295.12,
+      tomador_tipo: 3,
+      nfe_keys: [],
+    } as unknown as QuoteRow;
+
+    const { payload } = buildCtePayload({ quote, shipper, client, serie: 1, numero: 60, vectra });
+    const p = payload as Record<string, unknown>;
+    expect(p.valor_total_dfe).toBe(6295.12);
+    expect(p.valor_receber as number).toBeLessThanOrEqual(p.valor_total_dfe as number);
+    // chave legada lida pela aba CT-e (OrderCteTab) a partir de payload_sent
+    expect(p.componentes_valor_servico).toEqual(p.componentes_valor);
   });
 });
