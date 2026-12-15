@@ -18,3 +18,13 @@ export function protocolFromMdfeXml(xml: string): {
   }
   return { nProt, dhRecbto };
 }
+
+/** Data fiscal no protocolo de autorização, com fuso explícito para a competência mensal. */
+export function fiscalAuthorizationTime(xml: string, kind: 'cte' | 'mdfe'): string | null {
+  const tag = kind === 'cte' ? 'protCTe' : 'protMDFe';
+  const unprefixed = xml.replace(/(<\/?)[\w.-]+:/g, '$1');
+  const protocol = unprefixed.match(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`))?.[1];
+  if (!protocol || !/<dhRecbto>[^<]*(?:Z|[+-]\d{2}:\d{2})\s*<\/dhRecbto>/i.test(protocol))
+    return null;
+  return protocolFromMdfeXml(protocol).dhRecbto;
+}

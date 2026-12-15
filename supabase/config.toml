@@ -226,3 +226,6 @@ verify_jwt = false  # Gateway 401 Invalid JWT; chamado pelo front com Bearer de 
 
 [functions.manage-ciot]
 verify_jwt = false  # Mesmo motivo do generate-ciot (preflight CORS); valida JWT via auth.getUser()
+
+[functions.focus-arquivos-fiscais]
+verify_jwt = false  # Validação via auth.getUser e has_profile, com leitura restrita pelo RLS.

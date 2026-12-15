@@ -21,6 +21,7 @@ const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Commercial = lazy(() => import('./pages/Commercial'));
 const Operations = lazy(() => import('./pages/Operations'));
 const Documents = lazy(() => import('./pages/Documents'));
+const AccountingXml = lazy(() => import('./pages/AccountingXml'));
 const Clients = lazy(() => import('./pages/Clients'));
 const Shippers = lazy(() => import('./pages/Shippers'));
 const Vehicles = lazy(() => import('./pages/Vehicles'));
@@ -153,6 +154,19 @@ const App = () => (
                       description="Ocorreu um erro no Kanban de ordens de serviço. Tente novamente."
                     >
                       <Operations />
+                    </RouteErrorBoundary>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/documentos/xml-contabilidade"
+                element={
+                  <ProtectedRoute requiredRoles={['admin', 'financeiro']}>
+                    <RouteErrorBoundary
+                      title="Erro nos XMLs para contabilidade"
+                      description="Ocorreu um erro ao carregar os documentos fiscais. Tente novamente."
+                    >
+                      <AccountingXml />
                     </RouteErrorBoundary>
                   </ProtectedRoute>
                 }

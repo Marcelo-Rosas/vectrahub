@@ -153,7 +153,7 @@ Deno.serve(async (req) => {
   if (p.chave) update[isCte ? 'chave_cte' : 'chave_mdfe'] = p.chave;
 
   if (newStatus === 'authorized') {
-    update.data_autorizacao = nowBrasilia();
+    update.data_autorizacao = new Date().toISOString();
     // Arquivamento fiscal: espelhar XML autorizado + DACTE/DAMDFE no storage próprio.
     const chave = String(p.chave ?? ref).replace(/\W/g, '');
     const xmlPath = await mirror(

@@ -326,7 +326,6 @@ export function buildCtePayload(input: BuildCteInput): BuildCteResult {
     tomadorIndicadorIE,
   });
 
-  const componentes = buildComponentes(quote.pricing_breakdown ?? undefined);
   const pbTotals = quote.pricing_breakdown?.totals;
   const valorTotal = resolveCteValorPrestacao({
     quoteValue: quote.value,
@@ -336,6 +335,21 @@ export function buildCtePayload(input: BuildCteInput): BuildCteResult {
     valorPrestacao: input.valorPrestacao,
   });
   const valorReceber = valorTotal;
+
+  // Componentes (Comp) precisam somar vTPrest. Lista vazia (cotação de lotação sem
+  // breakdown) ou soma divergente (desconto, valor manual) gerava rejeição SEFAZ 531
+  // "Valor a receber deve ser menor ou igual Valor da Prestação" (COT-2026-12-0014).
+  // Nesses casos envia componente único com o valor da prestação.
+  let componentes = buildComponentes(quote.pricing_breakdown ?? undefined);
+  const somaComponentes = componentes.reduce((s, c) => s + c.valor, 0);
+  if (componentes.length === 0 || Math.abs(somaComponentes - valorTotal) > 0.009) {
+    if (componentes.length > 0) {
+      warnings.push(
+        `componentes somam ${somaComponentes.toFixed(2)} ≠ valor prestação ${valorTotal.toFixed(2)} → componente único`
+      );
+    }
+    componentes = [{ nome: 'FRETE VALOR', valor: Number(valorTotal.toFixed(2)) }];
+  }
 
   const ref = buildCteRef(quote.quote_code ?? quote.id, retry, input.nfeNumero);
   const rntrcSefaz = normalizeRntrcSefaz(vectra.rntrc);
