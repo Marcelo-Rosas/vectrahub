@@ -303,7 +303,9 @@ Deno.serve(async (req) => {
   const { orderId, quoteId, payload: rawPayload, allowBelowFloor } = parse.data;
 
   const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, {
-    global: { headers: { authorization: authHeader } },
+    // "Authorization" com A maiúsculo: em minúsculo o supabase-js (jsr 2.97) junta com o
+    // default e envia "Bearer <anon>, Bearer <jwt>" → auth.getUser() falha → "Sessão inválida."
+    global: { headers: { Authorization: authHeader } },
   });
 
   try {
