@@ -16,7 +16,6 @@ import {
   XCircle,
   Clock,
   Pencil,
-  ExternalLink,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -31,8 +30,32 @@ import { useUpdateOrder, type OrderWithOccurrences } from '@/hooks/useOrders';
 import { FiscalEmissionPipeline } from '@/components/modals/order-detail/FiscalEmissionPipeline';
 import { useAuth } from '@/hooks/useAuth';
 import { supabase } from '@/integrations/supabase/client';
+import { useCiotAction, useCiotPrecheck } from '@/hooks/useCiotOnline';
+import { CiotOnlinePrecheckCard } from '@/components/operational/CiotOnlinePrecheckCard';
+import { ciotErrorMessage } from '@/lib/ciot-online-errors';
+import { Textarea } from '@/components/ui/textarea';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 
-const EFRETE_FRETES_URL = 'https://sistema.efrete.com.br/Transportadoras/Fretes';
+type CiotOnlineOp = {
+  id: string;
+  provider?: string | null;
+  status: string;
+  ciot_number?: string | null;
+  protocolo?: string | null;
+  close_error?: string | null;
+};
+
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const errStatus = (e: unknown) => (e as { status?: number } | null)?.status;
 
 interface CiotPanelProps {
   order: OrderWithOccurrences;
@@ -57,6 +80,11 @@ const STATUS_CONFIG: Record<string, { label: string; color: string; icon: React.
     label: 'Erro',
     color: 'bg-red-50 text-red-700 border-red-200',
     icon: <ShieldAlert className="w-4 h-4" />,
+  },
+  closed: {
+    label: 'Encerrado',
+    color: 'bg-sky-50 text-sky-700 border-sky-200',
+    icon: <ShieldCheck className="w-4 h-4" />,
   },
   cancelled: {
     label: 'Cancelado',
@@ -103,6 +131,45 @@ export function CiotPanel({
     !ciotActive &&
     (order.stage === 'documentacao' || order.stage === 'coleta_realizada') &&
     !!order.vehicle_plate;
+
+  // CIOT Online: pré-validação automática ao abrir a aba (sem CIOT ativo) + ações.
+  const precheck = useCiotPrecheck(order.id, canManage && !ciotActive && !!order.vehicle_plate);
+  const ciotAction = useCiotAction(order.id);
+  const onlineOps = ((operations ?? []) as unknown as CiotOnlineOp[]).filter(
+    (op) => op.provider === 'ciotonline'
+  );
+  const onlineActive = onlineOps.find((op) => op.status === 'generated');
+  const [confirmEmit, setConfirmEmit] = useState<string | null>(null);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelMotivo, setCancelMotivo] = useState('');
+  const [mdfeWarning, setMdfeWarning] = useState<string | null>(null);
+
+  const precheckIssues = (() => {
+    const d = precheck.data;
+    if (!d) return [] as string[];
+    const out: string[] = [];
+    if (d.placa.vinculo_valido === false) out.push('placa não vinculada ao transportador na ANTT');
+    if (d.piso.abaixo === true) out.push('frete abaixo do piso ANTT');
+    return out;
+  })();
+
+  const runAction = async (
+    input: Parameters<typeof ciotAction.mutateAsync>[0],
+    okMsg: string
+  ): Promise<boolean> => {
+    try {
+      await ciotAction.mutateAsync(input);
+      toast.success(okMsg);
+      return true;
+    } catch (e) {
+      if (input.action === 'cancel' && errStatus(e) === 409) {
+        setMdfeWarning(errMsg(e));
+        return false;
+      }
+      toast.error(ciotErrorMessage(undefined, undefined, errMsg(e)));
+      return false;
+    }
+  };
 
   /** Grava linha em ciot_operations (histórico). RLS exige created_by = auth.uid(). */
   const insertCiotOperation = useCallback(
@@ -217,9 +284,13 @@ export function CiotPanel({
     }
   };
 
-  const handleGenerate = async () => {
+  const handleGenerate = async (confirmed = false) => {
     if (!order.vehicle_plate) {
       toast.error('Placa do veículo é obrigatória para gerar CIOT');
+      return;
+    }
+    if (!confirmed && precheckIssues.length > 0) {
+      setConfirmEmit(`Pré-validação: ${precheckIssues.join(' e ')}.`);
       return;
     }
     setIsGenerating(true);
@@ -227,26 +298,36 @@ export function CiotPanel({
       const result = await invokeEdgeFunction<{
         success: boolean;
         ciotNumber?: string;
+        protocolo?: string;
         status?: string;
         message?: string;
+        errorCode?: string;
+        anttStatus?: string;
         operationId?: string;
         anttPisoMinimo?: number;
         belowFloor?: boolean;
       }>('generate-ciot', {
-        body: { orderId: order.id },
+        body: { orderId: order.id, allowBelowFloor: confirmed },
       });
 
       if (result.success && result.ciotNumber) {
-        toast.success(`CIOT ${result.ciotNumber} gerado com sucesso`);
-        await qc.invalidateQueries({ queryKey: ['ciot-operations', order.id] });
-        await qc.invalidateQueries({ queryKey: ['orders'] });
+        toast.success(
+          `CIOT ${result.ciotNumber} emitido${result.protocolo ? ` (prot. ${result.protocolo})` : ''}`
+        );
       } else {
-        toast.error(result.message || 'Falha ao gerar CIOT');
+        toast.error(ciotErrorMessage(result.errorCode, result.anttStatus, result.message));
       }
     } catch (error: unknown) {
-      const msg = error instanceof Error ? error.message : String(error);
-      toast.error(`Erro ao gerar CIOT: ${msg}`);
+      const msg = errMsg(error);
+      // 422 abaixo do piso → pede confirmação explícita antes de emitir.
+      if (!confirmed && errStatus(error) === 422 && /piso/i.test(msg)) {
+        setConfirmEmit(msg);
+      } else {
+        toast.error(`Erro ao emitir CIOT: ${msg}`);
+      }
     } finally {
+      await qc.invalidateQueries({ queryKey: ['ciot-operations', order.id] });
+      await qc.invalidateQueries({ queryKey: ['orders'] });
       setIsGenerating(false);
     }
   };
@@ -327,6 +408,14 @@ export function CiotPanel({
         protocoloCancelamento: protocolo,
         dataCancelamento: new Date().toISOString(),
       });
+      // Linha original deixa de constar como 'generated' (RLS: só as do próprio usuário).
+      const { error: upErr } = await supabase
+        .from('ciot_operations')
+        .update({ status: 'cancelled' })
+        .eq('service_order_id', order.id)
+        .eq('ciot_number', ciotNumber)
+        .eq('status', 'generated');
+      if (upErr) console.warn('[CiotPanel] atualizar linha original falhou:', upErr.message);
       toast.success(
         protocolo
           ? `CIOT ${ciotNumber} cancelado (prot. ${protocolo})`
@@ -373,12 +462,22 @@ export function CiotPanel({
 
       <p className="text-sm rounded-md border border-muted bg-muted/30 p-3 text-muted-foreground">
         Passo <strong className="text-foreground">após VPO</strong>,{' '}
-        <strong className="text-foreground">antes do MDF-e</strong>. Número grava em{' '}
-        <code className="text-xs">orders.ciot_number</code> → Focus{' '}
-        <code className="text-xs">modal_rodoviario.ciot[]</code> (SEFAZ 304). Frete CIOT ={' '}
-        <code className="text-xs">carreteiro_real</code> (piso{' '}
-        <code className="text-xs">carreteiro_antt</code>).
+        <strong className="text-foreground">antes do MDF-e</strong>. Emissão via{' '}
+        <strong className="text-foreground">CIOT Online</strong> (frete ={' '}
+        <code className="text-xs">carreteiro_real</code>). O número vai para o MDF-e automaticamente
+        e o CIOT é encerrado quando o MDF-e for encerrado.
       </p>
+
+      {canManage && !ciotActive && order.vehicle_plate ? (
+        <CiotOnlinePrecheckCard
+          plate={order.vehicle_plate}
+          data={precheck.data}
+          isLoading={precheck.isLoading}
+          error={precheck.error}
+          revalidating={ciotAction.isPending && ciotAction.variables?.action === 'precheck'}
+          onRevalidate={() => void runAction({ action: 'precheck', force: true }, 'Revalidado')}
+        />
+      ) : null}
 
       {/* Status Card */}
       <Card>
@@ -388,17 +487,9 @@ export function CiotPanel({
               <Shield className="w-4 h-4 text-primary" />
               Status do CIOT
             </span>
-            <Button variant="outline" size="sm" className="h-8 gap-1.5 shrink-0" asChild>
-              <a
-                href={EFRETE_FRETES_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                title="Abrir portal e-FRETE (Fretes)"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                Abrir e-FRETE
-              </a>
-            </Button>
+            {canManage && !ciotActive ? (
+              <span className="text-[11px] text-muted-foreground">CIOT Online</span>
+            ) : null}
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -424,35 +515,84 @@ export function CiotPanel({
               </div>
             </div>
             {canGenerate && (
-              <Button size="sm" onClick={handleGenerate} disabled={isGenerating} className="gap-2">
+              <Button
+                size="sm"
+                onClick={() => void handleGenerate()}
+                disabled={isGenerating}
+                className="gap-2"
+              >
                 {isGenerating ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <Shield className="w-4 h-4" />
                 )}
-                {isGenerating ? 'Gerando...' : 'Gerar CIOT'}
+                {isGenerating ? 'Emitindo...' : 'Emitir CIOT (CIOT Online)'}
               </Button>
             )}
           </div>
+
+          {canManage && onlineActive && (
+            <div className="flex flex-wrap items-center gap-2 rounded-md border p-3">
+              {onlineActive.protocolo ? (
+                <span className="text-xs text-muted-foreground font-mono mr-auto">
+                  Protocolo ANTT {onlineActive.protocolo}
+                </span>
+              ) : (
+                <span className="mr-auto" />
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={ciotAction.isPending}
+                onClick={() =>
+                  void runAction(
+                    { action: 'consult', operation_id: onlineActive.id },
+                    'CIOT consultado'
+                  )
+                }
+              >
+                Consultar
+              </Button>
+              {onlineActive.close_error ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={ciotAction.isPending}
+                  title={onlineActive.close_error}
+                  onClick={() =>
+                    void runAction(
+                      { action: 'encerrar', operation_id: onlineActive.id },
+                      'CIOT encerrado'
+                    )
+                  }
+                >
+                  Encerrar
+                </Button>
+              ) : null}
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={ciotAction.isPending}
+                onClick={() => setCancelOpen(true)}
+              >
+                Cancelar
+              </Button>
+              {onlineActive.close_error ? (
+                <p className="w-full text-xs text-destructive">
+                  Encerramento automático falhou: {onlineActive.close_error}
+                </p>
+              ) : null}
+            </div>
+          )}
 
           {canManage && !ciotActive && (
             <div className="space-y-2 rounded-md border border-dashed p-3">
               <Label htmlFor="manual-ciot" className="flex items-center gap-1.5 text-xs">
                 <Pencil className="w-3 h-3" />
-                Colar CIOT manual (portal e-FRETE)
+                Colar CIOT manual (contingência)
               </Label>
               <p className="text-xs text-muted-foreground">
-                Emita no portal →{' '}
-                <a
-                  href={EFRETE_FRETES_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-primary underline underline-offset-2 inline-flex items-center gap-0.5"
-                >
-                  sistema.efrete.com.br/Transportadoras/Fretes
-                  <ExternalLink className="w-3 h-3" />
-                </a>{' '}
-                e cole o número aqui.
+                Preferência: botão Emitir CIOT (CIOT Online). Se já emitiu fora, cole o número aqui.
               </p>
               <div className="flex flex-wrap gap-2">
                 <Input
@@ -466,7 +606,7 @@ export function CiotPanel({
                   id="manual-ciot-cnpj"
                   className="font-mono max-w-[11rem]"
                   placeholder="CNPJ resp. (parceiro)"
-                  title="CNPJ de quem gerou o CIOT no e-FRETE. Vazio = Vectra."
+                  title="CNPJ responsável no MDF-e. Vazio = Vectra."
                   value={manualCiotCnpj}
                   onChange={(e) =>
                     setManualCiotCnpj(e.target.value.replace(/\D/g, '').slice(0, 14))
@@ -488,23 +628,34 @@ export function CiotPanel({
             </div>
           )}
 
-          {canManage && ciotActive && (
+          {canManage && ciotActive && !onlineActive && (
+            <div className="flex flex-wrap items-center gap-2 rounded-md border p-3">
+              <p className="text-xs text-muted-foreground mr-auto">
+                CIOT emitido no site do CIOT Online? Vincule para consultar e encerrar
+                automaticamente com o MDF-e.
+              </p>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={ciotAction.isPending}
+                onClick={() => void runAction({ action: 'link' }, 'CIOT vinculado ao CIOT Online')}
+              >
+                {ciotAction.isPending ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  'Vincular ao CIOT Online'
+                )}
+              </Button>
+            </div>
+          )}
+
+          {canManage && ciotActive && !onlineActive && (
             <div className="space-y-2 rounded-md border border-dashed border-destructive/40 bg-destructive/5 p-3">
               <Label htmlFor="cancel-ciot-proto" className="text-xs">
-                Cancelado no portal e-FRETE? Marcar na OS (ex.: prot. C16000000728753)
+                CIOT emitido fora do Hub foi cancelado? Marcar na OS
               </Label>
               <p className="text-xs text-muted-foreground">
-                Cancele em{' '}
-                <a
-                  href={EFRETE_FRETES_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-primary underline underline-offset-2 inline-flex items-center gap-0.5"
-                >
-                  e-FRETE Fretes
-                  <ExternalLink className="w-3 h-3" />
-                </a>{' '}
-                e informe o protocolo abaixo.
+                Após cancelar no portal emissor, informe o protocolo (opcional) e marque na OS.
               </p>
               <div className="flex flex-wrap gap-2">
                 <Input
@@ -728,6 +879,82 @@ export function CiotPanel({
           )}
         </CardContent>
       </Card>
+
+      {/* Emitir mesmo com pré-validação ❌ / abaixo do piso */}
+      <AlertDialog open={confirmEmit != null} onOpenChange={(o) => !o && setConfirmEmit(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Emitir CIOT mesmo assim?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirmEmit} A emissão consome 1 crédito do CIOT Online e a ANTT pode recusar.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Voltar</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setConfirmEmit(null);
+                void handleGenerate(true);
+              }}
+            >
+              Emitir mesmo assim
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Cancelar CIOT Online (motivo ≥ 10) + aviso de MDF-e ativo */}
+      <AlertDialog
+        open={cancelOpen}
+        onOpenChange={(o) => {
+          setCancelOpen(o);
+          if (!o) {
+            setMdfeWarning(null);
+            setCancelMotivo('');
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Cancelar CIOT {onlineActive?.ciot_number ?? ''}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {mdfeWarning ??
+                'O cancelamento é enviado à ANTT. Informe o motivo (mínimo 10 caracteres).'}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <Textarea
+            value={cancelMotivo}
+            onChange={(e) => setCancelMotivo(e.target.value.slice(0, 255))}
+            placeholder="Ex.: viagem cancelada pelo cliente antes da coleta"
+          />
+          <AlertDialogFooter>
+            <AlertDialogCancel>Voltar</AlertDialogCancel>
+            <Button
+              variant="destructive"
+              disabled={cancelMotivo.trim().length < 10 || ciotAction.isPending || !onlineActive}
+              onClick={async () => {
+                if (!onlineActive) return;
+                const ok = await runAction(
+                  {
+                    action: 'cancel',
+                    operation_id: onlineActive.id,
+                    motivo: cancelMotivo.trim(),
+                    confirm: mdfeWarning != null,
+                  },
+                  'CIOT cancelado'
+                );
+                if (ok) {
+                  setCancelOpen(false);
+                  setCancelMotivo('');
+                  setMdfeWarning(null);
+                }
+              }}
+            >
+              {mdfeWarning ? 'Cancelar mesmo assim' : 'Cancelar CIOT'}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

@@ -3,9 +3,11 @@ import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useFairResolvedTenant } from '@/hooks/useFairCompanies';
 import {
+  pruneAliasWeightPlates,
   type ShipperProductCatalog,
   type ShipperProductCatalogEntry,
 } from '@/lib/shipper-product-catalog';
+import { enrichKonnenCatalogFunctionalGroups } from '@/lib/konnen-catalog-functional';
 
 type ProductRow = {
   sku: string;
@@ -14,12 +16,17 @@ type ProductRow = {
   box_types_count: number;
   weight_kg_per_unit: number;
   volume_m3_per_unit: number;
+ cursor/sku-weight-stack-batteries-5354
   has_weight_stack?: boolean | null;
   weight_stack_sku?: string | null;
   weight_stack_boxes_count?: number | null;
   weight_kg_with_stack?: number | null;
   volume_m3_with_stack?: number | null;
   boxes_total_with_stack?: number | null;
+
+  catalog_group?: string | null;
+  product_kind?: string | null;
+ main
   product_boxes?: Array<{
     box_type: string;
     length_mm: number;
@@ -43,12 +50,20 @@ function catalogFromRows(rows: ProductRow[]): ShipperProductCatalog {
       boxTypesCount: row.box_types_count,
       weightKgPerUnit: Number(row.weight_kg_per_unit),
       volumeM3PerUnit: Number(row.volume_m3_per_unit),
+ cursor/sku-weight-stack-batteries-5354
       hasWeightStack: Boolean(row.has_weight_stack),
       weightStackSku: row.weight_stack_sku ?? null,
       weightStackBoxesCount: row.weight_stack_boxes_count ?? null,
       weightKgWithStack: row.weight_kg_with_stack != null ? Number(row.weight_kg_with_stack) : null,
       volumeM3WithStack: row.volume_m3_with_stack != null ? Number(row.volume_m3_with_stack) : null,
       boxesTotalWithStack: row.boxes_total_with_stack ?? null,
+
+      catalogGroup: row.catalog_group ?? undefined,
+      productKind:
+        row.product_kind === 'kit' || row.product_kind === 'individual'
+          ? row.product_kind
+          : undefined,
+ main
       boxTypes: boxes.map((b) => ({
         boxType: b.box_type,
         lengthMm: b.length_mm,
@@ -72,7 +87,7 @@ export function useFairProductCatalog() {
   const { tenant, isLoading: tenantLoading } = useFairResolvedTenant();
 
   const query = useQuery({
-    queryKey: ['fair_product_catalog', tenant?.id],
+    queryKey: ['fair_product_catalog', tenant?.id, tenant?.slug],
     enabled: !!tenant?.id,
     queryFn: async (): Promise<ShipperProductCatalog> => {
       // client.ts still typed to public Database — schema feira via runtime.
@@ -84,8 +99,12 @@ export function useFairProductCatalog() {
           `
             sku, name, boxes_total, box_types_count,
             weight_kg_per_unit, volume_m3_per_unit,
+ cursor/sku-weight-stack-batteries-5354
             has_weight_stack, weight_stack_sku, weight_stack_boxes_count,
             weight_kg_with_stack, volume_m3_with_stack, boxes_total_with_stack,
+
+            catalog_group, product_kind,
+ main
             product_boxes (
               box_type, length_mm, width_mm, height_mm,
               boxes_per_unit, group_weight_kg, volume_m3, box_role
@@ -96,12 +115,18 @@ export function useFairProductCatalog() {
         .eq('active', true)
         .order('sku');
       if (error) throw error;
-      return catalogFromRows((data ?? []) as ProductRow[]);
+      return pruneAliasWeightPlates(catalogFromRows((data ?? []) as ProductRow[]));
     },
     staleTime: 1000 * 60 * 10,
   });
 
-  const catalog = useMemo(() => query.data ?? new Map(), [query.data]);
+  const catalog = useMemo(() => {
+    const base = query.data ?? new Map<string, ShipperProductCatalogEntry>();
+    if (tenant?.slug === 'konnen' && base.size > 0) {
+      return enrichKonnenCatalogFunctionalGroups(base);
+    }
+    return base;
+  }, [query.data, tenant?.slug]);
 
   return {
     catalog,

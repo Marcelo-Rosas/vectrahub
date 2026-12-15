@@ -5,12 +5,7 @@ import { invokeEdgeFunction } from '@/lib/edgeFunctions';
 import { toast } from 'sonner';
 
 export type CteEmissionStatus =
-  | 'draft'
-  | 'sent'
-  | 'processing'
-  | 'authorized'
-  | 'rejected'
-  | 'cancelled';
+  'draft' | 'sent' | 'processing' | 'authorized' | 'rejected' | 'cancelled';
 
 export interface CteEmissionRow {
   id: string;
@@ -213,15 +208,26 @@ export function useManageCte() {
         ok: boolean;
         focus_status: number;
         focus_body: Record<string, unknown>;
+        db_status?: string;
       }>('manage-cte', {
         body: input,
         requireAuth: true,
       });
     },
-    onSuccess: (_data, variables) => {
+    onSuccess: (data, variables) => {
       qc.invalidateQueries({ queryKey: ['cte_emissions'] });
       if (variables.action === 'cancel') toast.success('CT-e cancelado');
-      if (variables.action === 'consult') toast.success('Status atualizado');
+      if (variables.action === 'consult') {
+        if (data?.db_status === 'rejected') {
+          const reason =
+            (data.focus_body?.mensagem_sefaz as string) ??
+            (data.focus_body?.mensagem as string) ??
+            'sem detalhe da Focus';
+          toast.error(`CT-e rejeitado: ${reason}`);
+        } else {
+          toast.success('Status atualizado');
+        }
+      }
       if (variables.action === 'cce') toast.success('Carta de correção enviada');
     },
     onError: (err: Error) => {
