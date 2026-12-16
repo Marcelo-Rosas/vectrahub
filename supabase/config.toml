@@ -171,6 +171,9 @@ verify_jwt = false  # Gateway 401 Invalid JWT; função valida Authorization man
 [functions.resend-webhook]
 verify_jwt = false  # Recebe POST do Resend (webhook Svix)
 
+[functions.tailortalk-lead]
+verify_jwt = false  # Recebe POST do TailorTalk (sem JWT; sem assinatura até o remetente suportar)
+
 [functions.analyze-load-composition]
 verify_jwt = false  # Gateway 401 Invalid JWT; função valida Authorization manualmente via resolveUserIdFromJwt
 
