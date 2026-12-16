@@ -9,7 +9,13 @@
  * Trocar por verificação de assinatura quando o TailorTalk oferecer.
  */
 
-export const MAX_BODY_BYTES = 256 * 1024;
+export const MAX_BODY_BYTES = 1024 * 1024;
+/**
+ * Acima de MAX_BODY_BYTES o corpo é lido e descartado até este teto, para o 413
+ * chegar ao cliente (responder sem consumir o corpo derruba a conexão: HTTP 000).
+ * Acima do teto o stream é cancelado (conexão pode cair; é abuso, não lead).
+ */
+export const MAX_DRAIN_BYTES = 16 * 1024 * 1024;
 
 /** Triggers documentados em https://tailortalk.ai/guide/webhook/webhook */
 export const KNOWN_TRIGGERS = new Set([
@@ -174,25 +180,44 @@ export function parseEvent(body: unknown, headerTimestamp?: string | null): Pars
   };
 }
 
-/** Lê o corpo com teto de bytes, sem confiar no Content-Length. null = excedeu. */
-export async function readBodyLimited(req: Request, maxBytes = MAX_BODY_BYTES): Promise<string | null> {
-  const declared = Number(req.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > maxBytes) return null;
+/**
+ * Lê o corpo com teto de bytes, sem confiar no Content-Length. null = excedeu.
+ * Se exceder, continua lendo e descartando (sem guardar) até `drainBytes`.
+ */
+export async function readBodyLimited(
+  req: Request,
+  maxBytes = MAX_BODY_BYTES,
+  drainBytes = MAX_DRAIN_BYTES,
+): Promise<string | null> {
   if (!req.body) return '';
-
   const reader = req.body.getReader();
+
+  const declared = Number(req.headers.get('content-length'));
+  let over = Number.isFinite(declared) && declared > maxBytes;
+  if (over && declared > drainBytes) {
+    await reader.cancel();
+    return null;
+  }
+
   const chunks: Uint8Array[] = [];
   let total = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
     total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel();
-      return null;
+    if (total > maxBytes) over = true;
+    if (over) {
+      chunks.length = 0;
+      if (total > drainBytes) {
+        await reader.cancel();
+        return null;
+      }
+      continue;
     }
     chunks.push(value);
   }
+  if (over) return null;
+
   const buf = new Uint8Array(total);
   let off = 0;
   for (const c of chunks) {

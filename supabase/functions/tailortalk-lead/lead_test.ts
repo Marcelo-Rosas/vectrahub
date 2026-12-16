@@ -1,6 +1,6 @@
 // deno test supabase/functions/tailortalk-lead/lead_test.ts
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { MAX_BODY_BYTES, parseEvent, readBodyLimited, text, tokenMatches } from './lead.ts';
+import { MAX_BODY_BYTES, MAX_DRAIN_BYTES, parseEvent, readBodyLimited, text, tokenMatches } from './lead.ts';
 
 // Formato do envelope do guia TailorTalk; dados fictícios.
 const sample = () => ({
@@ -140,6 +140,35 @@ Deno.test('corpo acima do limite → null', async () => {
   });
   const chunked = new Request('http://x', { method: 'POST', body: stream, headers: { 'content-length': '5' } });
   assertEquals(await readBodyLimited(chunked), null);
+});
+
+Deno.test('corpo acima do limite é drenado até o fim (para o 413 chegar)', async () => {
+  let pulled = 0;
+  let cancelled = false;
+  const mk = (chunks: number, size: number) =>
+    new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (pulled >= chunks) return c.close();
+        pulled++;
+        c.enqueue(new Uint8Array(size));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+
+  // 3 MB declarado: lê tudo, descarta, devolve null sem cancelar
+  const req = new Request('http://x', { method: 'POST', body: mk(3, 1024 * 1024) });
+  assertEquals(await readBodyLimited(req), null);
+  assertEquals(pulled, 3);
+  assert(!cancelled);
+
+  // acima do teto de descarte: cancela o stream
+  pulled = 0;
+  const huge = new Request('http://x', { method: 'POST', body: mk(100, 1024 * 1024) });
+  assertEquals(await readBodyLimited(huge, MAX_BODY_BYTES, MAX_DRAIN_BYTES), null);
+  assert(cancelled);
+  assert(pulled < 100);
 });
 
 Deno.test('token: igual passa, diferente/ausente falha', async () => {
