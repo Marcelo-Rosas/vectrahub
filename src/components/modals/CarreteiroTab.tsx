@@ -10,9 +10,20 @@ import {
   CheckCircle2,
   AlertCircle,
   XCircle,
+  Users,
 } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import {
   Select,
   SelectContent,
@@ -33,7 +44,11 @@ import { useOrderReconciliation } from '@/hooks/useReconciliation';
 import { useProcessPaymentProof } from '@/hooks/usePaymentProofs';
 import { supabase } from '@/integrations/supabase/client';
 import { asInsert } from '@/lib/supabase-utils';
-import { isCarreteiroRealBelowFloor } from '@/lib/carreteiro-cost';
+import {
+  CARGA_COMPARTILHADA_MOTIVO_MIN,
+  isCarreteiroFloorBlocked,
+  isCarreteiroRealBelowFloor,
+} from '@/lib/carreteiro-cost';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import type { OrderWithOccurrences } from '@/hooks/useOrders';
@@ -119,14 +134,76 @@ export function CarreteiroTab({ order, canManage }: CarreteiroTabProps) {
 
   const belowFloor = isCarreteiroRealBelowFloor(carreteiroRealValue, anttValue);
 
+  // ---------- Carga compartilhada (bypass do piso) ----------
+  // Lotação negociada com o cliente, mas o caminhão leva cargas de outros
+  // remetentes/destinatários: a Vectra paga ao TAC só a sua parte negociada.
+  // Cliente paga o valor da cotação (inalterado). Quem/quando: trigger no banco.
+  const cargaCompartilhada = Boolean(order.carga_compartilhada);
+  const floorBlocked = isCarreteiroFloorBlocked(carreteiroRealValue, anttValue, cargaCompartilhada);
+  const [compartilhadaOpen, setCompartilhadaOpen] = useState(false);
+  const [compartilhadaMotivo, setCompartilhadaMotivo] = useState('');
+  const motivoOk = compartilhadaMotivo.trim().length >= CARGA_COMPARTILHADA_MOTIVO_MIN;
+
+  const { data: compartilhadaPorNome } = useQuery({
+    queryKey: ['profile-name', order.carga_compartilhada_por],
+    enabled: Boolean(order.carga_compartilhada_por),
+    queryFn: async () => {
+      const { data } = await supabase
+        .from('profiles')
+        .select('full_name')
+        .eq('user_id', order.carga_compartilhada_por!)
+        .maybeSingle();
+      return data?.full_name ?? null;
+    },
+  });
+
+  const handleAtivarCompartilhada = async () => {
+    if (!motivoOk) {
+      toast.error(`Justifique com ao menos ${CARGA_COMPARTILHADA_MOTIVO_MIN} caracteres`);
+      return;
+    }
+    try {
+      await updateOrderMutation.mutateAsync({
+        id: order.id,
+        updates: {
+          carga_compartilhada: true,
+          carga_compartilhada_motivo: compartilhadaMotivo.trim(),
+        },
+      });
+      setCompartilhadaOpen(false);
+      setCompartilhadaMotivo('');
+      toast.success('Carga compartilhada liberada — valor abaixo do piso permitido nesta OS');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erro ao liberar carga compartilhada');
+    }
+  };
+
+  const handleRemoverCompartilhada = async () => {
+    if (isCarreteiroRealBelowFloor(Number(order.carreteiro_real ?? NaN), anttValue)) {
+      toast.error(
+        `Valor salvo está abaixo do piso ANTT (${formatCurrency(anttValue!)}). Ajuste o valor antes de remover.`
+      );
+      return;
+    }
+    try {
+      await updateOrderMutation.mutateAsync({
+        id: order.id,
+        updates: { carga_compartilhada: false, carga_compartilhada_motivo: null },
+      });
+      toast.success('Carga compartilhada removida');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erro ao remover carga compartilhada');
+    }
+  };
+
   const handleSaveCarreteiroReal = async () => {
     if (carreteiroRealValue == null) {
       toast.error('Informe o valor do carreteiro');
       return;
     }
-    if (isCarreteiroRealBelowFloor(carreteiroRealValue, anttValue)) {
+    if (floorBlocked) {
       toast.error(
-        `Valor negociado abaixo do piso ANTT (${formatCurrency(anttValue!)}). Negocie ≥ piso.`
+        `Valor negociado abaixo do piso ANTT (${formatCurrency(anttValue!)}). Negocie ≥ piso ou marque carga compartilhada.`
       );
       return;
     }
@@ -424,21 +501,42 @@ export function CarreteiroTab({ order, canManage }: CarreteiroTabProps) {
                   placeholder="0,00"
                   className={cn(
                     'h-10 pl-10',
-                    belowFloor && 'border-destructive focus-visible:ring-destructive'
+                    floorBlocked && 'border-destructive focus-visible:ring-destructive'
                   )}
                 />
               </div>
-              {belowFloor && anttValue != null && (
-                <p className="text-xs text-destructive mt-1.5 flex items-center gap-1">
-                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                  Abaixo do piso ANTT ({formatCurrency(anttValue)}). Salvar bloqueado.
+              {floorBlocked && anttValue != null && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                  <p className="text-xs text-destructive flex items-center gap-1">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    Abaixo do piso ANTT ({formatCurrency(anttValue)}). Salvar bloqueado.
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 gap-1.5 text-xs"
+                    onClick={() => setCompartilhadaOpen(true)}
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    Carga compartilhada
+                  </Button>
+                </div>
+              )}
+              {belowFloor && cargaCompartilhada && anttValue != null && (
+                <p className="text-xs text-amber-600 mt-1.5 flex items-center gap-1">
+                  <Users className="w-3.5 h-3.5 shrink-0" />
+                  Abaixo do piso ANTT ({formatCurrency(anttValue)}) — liberado por carga
+                  compartilhada.
                 </p>
               )}
             </div>
             <Button
               size="default"
               onClick={handleSaveCarreteiroReal}
-              disabled={updateOrderMutation.isPending || belowFloor || carreteiroRealValue == null}
+              disabled={
+                updateOrderMutation.isPending || floorBlocked || carreteiroRealValue == null
+              }
               className="gap-2 h-10"
             >
               {updateOrderMutation.isPending ? (
@@ -449,8 +547,75 @@ export function CarreteiroTab({ order, canManage }: CarreteiroTabProps) {
               Salvar
             </Button>
           </div>
+
+          {cargaCompartilhada && (
+            <div className="mt-3 rounded-md border border-amber-500/30 bg-amber-500/5 p-3 text-xs">
+              <div className="flex items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <p className="font-semibold text-foreground flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5 text-amber-600" />
+                    Carga compartilhada — piso ANTT liberado nesta OS
+                  </p>
+                  <p className="text-muted-foreground">
+                    {compartilhadaPorNome ?? 'Usuário'}
+                    {order.carga_compartilhada_em
+                      ? ` em ${new Date(order.carga_compartilhada_em).toLocaleString('pt-BR')}`
+                      : ''}
+                  </p>
+                  {order.carga_compartilhada_motivo && (
+                    <p className="text-foreground">“{order.carga_compartilhada_motivo}”</p>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 text-xs shrink-0"
+                  disabled={updateOrderMutation.isPending}
+                  onClick={handleRemoverCompartilhada}
+                >
+                  Remover
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       )}
+
+      <Dialog open={compartilhadaOpen} onOpenChange={setCompartilhadaOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Liberar carga compartilhada</DialogTitle>
+            <DialogDescription>
+              Use quando a lotação foi negociada com o cliente, mas o caminhão leva cargas de outros
+              remetentes/destinatários e a Vectra paga ao carreteiro só a sua parte. O valor da
+              cotação ao cliente não muda. Fica registrado quem liberou, quando e por quê.
+            </DialogDescription>
+          </DialogHeader>
+          <Textarea
+            value={compartilhadaMotivo}
+            onChange={(e) => setCompartilhadaMotivo(e.target.value)}
+            placeholder="Ex.: caminhão divide a viagem com carga da transportadora X (Queimados→Brumado); parte Vectra negociada em R$ 2.500,00"
+            rows={4}
+          />
+          <p className="text-xs text-muted-foreground">
+            Mínimo {CARGA_COMPARTILHADA_MOTIVO_MIN} caracteres. O CIOT continua obrigatório (TAC).
+          </p>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCompartilhadaOpen(false)}>
+              Cancelar
+            </Button>
+            <Button
+              onClick={handleAtivarCompartilhada}
+              disabled={!motivoOk || updateOrderMutation.isPending}
+              className="gap-2"
+            >
+              {updateOrderMutation.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
+              Liberar
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* ── Custos reais (pedágio, descarga) ── */}
       {(pedagioPrevisto > 0 || descargaPrevisto > 0 || canManage) && (

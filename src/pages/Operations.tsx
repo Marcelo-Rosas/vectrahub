@@ -426,7 +426,7 @@ export default function Operations() {
         anttPisoMinimo?: number;
         belowFloor?: boolean;
       }>('generate-ciot', {
-        body: { orderId: order.id },
+        body: { orderId: order.id, allowBelowFloor: Boolean(order.carga_compartilhada) },
       });
 
       if (result.success && result.ciotNumber) {
