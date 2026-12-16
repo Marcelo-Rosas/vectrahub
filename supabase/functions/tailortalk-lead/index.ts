@@ -1,43 +1,28 @@
 /**
- * Recebe webhooks de lead do TailorTalk e cria o lead no pipeline "Lead Taylor"
- * (tabela tailortalk_leads), sempre na etapa `lead`.
+ * Recebe webhooks de lead do TailorTalk e grava no pipeline "Lead Taylor"
+ * (tabela tailortalk_leads) via RPC tailortalk_upsert_lead.
  *
- * Idempotência: upsert por tailortalk_id com ignoreDuplicates. Reenvio do mesmo
- * lead não sobrescreve nada, então a etapa movida manualmente é preservada.
+ * Idempotência: upsert por tailortalk_id. Reenvio do mesmo evento não duplica.
+ * Cada evento atualiza dados do lead e raw_payload; stage/position/client_id/
+ * quote_id (do Kanban) nunca são tocados. Evento mais antigo que o último já
+ * gravado é ignorado (stale).
  *
- * Não cria cliente nem cotação. Isso acontece no Kanban, pelos formulários do app.
+ * Não cria cliente, não cria cotação, não manda mensagem. Isso acontece no Kanban.
  *
- * Secrets: SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY são injetados automaticamente.
+ * AUTENTICAÇÃO: origem NÃO autenticada (verify_jwt = false). O TailorTalk não
+ * assina o webhook nem aceita header customizado. Mitigação:
+ *  - secret TAILORTALK_WEBHOOK_TOKEN definido → exige `?token=` igual na URL (401 se não);
+ *  - secret ausente → aceita e loga aviso (modo transição até trocar a URL no painel);
+ *  - corpo ≤ 256 KB, validação estrita e campos truncados (ver lead.ts).
  *
- * Autenticação: o TailorTalk não envia assinatura. Endpoint é público
- * (verify_jwt = false). Escrita limitada a uma linha nova por lead.
+ * Respostas: 200 ok/duplicado/teste; 400 payload inválido e 413 grande (TailorTalk
+ * não refaz); 401 token; 500 falha de gravação (TailorTalk refaz; upsert é seguro).
+ *
+ * Secrets: SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY (automáticos);
+ * TAILORTALK_WEBHOOK_TOKEN (opcional).
  */
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4';
-
-interface TailorTalkLeadData {
-  id: string;
-  lead_name?: string | null;
-  lead_contact?: string | null;
-  lead_source?: string | null;
-  integration?: string | null;
-  cargo_type?: string | null;
-  cargo_weight_volume?: string | null;
-  pickup_city?: string | null;
-  delivery_city?: string | null;
-  quote_intent?: string | null;
-  shipping_priority?: string | null;
-  special_requirements?: string | null;
-  chat_summary?: string | null;
-  [key: string]: unknown;
-}
-
-interface TailorTalkEvent {
-  webhook_trigger?: string;
-  event_type: string;
-  event_version?: string;
-  occurred_at?: string;
-  data: TailorTalkLeadData;
-}
+import { parseEvent, readBodyLimited, tokenMatches } from './lead.ts';
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -45,84 +30,71 @@ const json = (body: unknown, status = 200) =>
     headers: { 'Content-Type': 'application/json' },
   });
 
-const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
-const nullable = (v: unknown) => str(v) || null;
-
-function validate(body: unknown): { ok: true; event: TailorTalkEvent } | { ok: false; error: string } {
-  if (!body || typeof body !== 'object') {
-    return { ok: false, error: 'Body must be a JSON object' };
-  }
-  const e = body as Partial<TailorTalkEvent>;
-  if (e.event_type !== 'lead') {
-    return { ok: false, error: `Unsupported event_type: ${String(e.event_type)}` };
-  }
-  if (!e.data || typeof e.data !== 'object' || !str(e.data.id)) {
-    return { ok: false, error: 'Missing data.id' };
-  }
-  return { ok: true, event: e as TailorTalkEvent };
-}
-
 Deno.serve(async (req) => {
   if (req.method !== 'POST') {
     return json({ error: 'Method not allowed' }, 405);
   }
 
+  const expectedToken = Deno.env.get('TAILORTALK_WEBHOOK_TOKEN');
+  if (expectedToken) {
+    const given = new URL(req.url).searchParams.get('token');
+    if (!(await tokenMatches(given, expectedToken))) {
+      console.warn('[tailortalk-lead] rejected: bad or missing token');
+      return json({ error: 'Unauthorized' }, 401);
+    }
+  } else {
+    console.warn('[tailortalk-lead] TAILORTALK_WEBHOOK_TOKEN not set: accepting unauthenticated request');
+  }
+
+  const raw = await readBodyLimited(req);
+  if (raw === null) {
+    console.warn('[tailortalk-lead] rejected: body too large');
+    return json({ error: 'Payload too large' }, 413);
+  }
+
   let body: unknown;
   try {
-    body = await req.json();
+    body = JSON.parse(raw);
   } catch {
     return json({ error: 'Invalid JSON' }, 400);
   }
 
-  const result = validate(body);
+  const result = parseEvent(body, req.headers.get('x-webhook-timestamp'));
   if (!result.ok) {
     console.warn('[tailortalk-lead] rejected:', result.error);
-    return json({ error: result.error }, 400);
+    return json({ error: result.error }, result.status);
   }
 
-  const { data: d } = result.event;
-  const leadId = str(d.id);
+  if (result.test) {
+    console.log('[tailortalk-lead] test event, not persisted', { lead_id: result.leadId, trigger: result.trigger });
+    return json({ received: true, test: true }, 200);
+  }
 
+  const { row } = result;
   const supabase = createClient(
     Deno.env.get('SUPABASE_URL')!,
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
     { auth: { persistSession: false, autoRefreshToken: false } },
   );
 
-  const row = {
-    tailortalk_id: leadId,
-    stage: 'lead',
-    // Mais recente aparece primeiro na coluna (ordenação ascendente por position).
-    position: -Math.floor(Date.now() / 1000),
-    lead_name: nullable(d.lead_name),
-    lead_contact: nullable(d.lead_contact),
-    lead_source: nullable(d.lead_source),
-    integration: nullable(d.integration),
-    cargo_type: nullable(d.cargo_type),
-    cargo_weight_volume: nullable(d.cargo_weight_volume),
-    pickup_city: nullable(d.pickup_city),
-    delivery_city: nullable(d.delivery_city),
-    quote_intent: nullable(d.quote_intent),
-    shipping_priority: nullable(d.shipping_priority),
-    special_requirements: nullable(d.special_requirements),
-    chat_summary: nullable(d.chat_summary),
-  };
-
-  const { data: inserted, error } = await supabase
-    .from('tailortalk_leads')
-    .upsert(row, { onConflict: 'tailortalk_id', ignoreDuplicates: true })
-    .select('id');
+  const { data, error } = await supabase.rpc('tailortalk_upsert_lead', { p: row });
 
   if (error) {
-    console.error('[tailortalk-lead] upsert failed:', error.message);
-    return json({ error: 'Insert failed' }, 500);
+    // Detalhe só no log; resposta genérica. 500 faz o TailorTalk reenviar.
+    console.error('[tailortalk-lead] upsert failed:', error.code, error.message, { lead_id: row.tailortalk_id });
+    return json({ error: 'Internal error' }, 500);
   }
 
-  if (!inserted || inserted.length === 0) {
-    console.log('[tailortalk-lead] duplicate ignored', { lead_id: leadId });
-    return json({ received: true, duplicate: true }, 200);
+  const rec = Array.isArray(data) ? data[0] : null;
+  if (!rec) {
+    console.log('[tailortalk-lead] stale event ignored', { lead_id: row.tailortalk_id, trigger: row.last_trigger });
+    return json({ received: true, stale: true }, 200);
   }
 
-  console.log('[tailortalk-lead] lead created', { lead_id: leadId, id: inserted[0].id });
-  return json({ received: true, id: inserted[0].id }, 200);
+  console.log('[tailortalk-lead]', rec.inserted ? 'lead created' : 'lead updated', {
+    lead_id: row.tailortalk_id,
+    id: rec.id,
+    trigger: row.last_trigger,
+  });
+  return json({ received: true, id: rec.id, created: rec.inserted }, 200);
 });
