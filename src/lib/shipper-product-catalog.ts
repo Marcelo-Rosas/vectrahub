@@ -44,7 +44,6 @@ export type ShipperProductCatalogEntry = {
   weightKgPerUnit: number;
   volumeM3PerUnit: number;
   boxTypes: ShipperProductBoxType[];
- cursor/sku-weight-stack-batteries-5354
   /** SKU selectorized com baterias de peso opcionais. */
   hasWeightStack?: boolean;
   weightStackSku?: string | null;
@@ -52,13 +51,11 @@ export type ShipperProductCatalogEntry = {
   weightKgWithStack?: number | null;
   volumeM3WithStack?: number | null;
   boxesTotalWithStack?: number | null;
-
   /** Chip feira Rotha/outros — ex. KITS, ANILHA. */
   catalogGroup?: string;
   /** Grupo funcional Konnen (docs/audit) — UI beta; chips comerciais intactos. */
   functionalGroup?: string;
   productKind?: 'kit' | 'individual';
- main
 };
 
 export type ShipperProductCatalog = Map<string, ShipperProductCatalogEntry>;
@@ -68,13 +65,10 @@ export type CatalogQuoteLine = {
   quantity: number;
   /** Tipos caixa frame incluídos (ex. ['A','C']). Vazio = kit frame completo. */
   selectedBoxTypes?: string[];
- cursor/sku-weight-stack-batteries-5354
   /** Inclui baterias de peso (BAT) quando o SKU tem complemento. Default: false. */
   includeWeightStack?: boolean;
-
   /** Peso stack no PDF Konnen (ex. 134 → 295 lb). */
   stackWeightKg?: number;
- main
 };
 
 export type CatalogQuoteLineResolved = CatalogQuoteLine & {
@@ -527,6 +521,8 @@ function resolveProductForQuoteLine(
     .toUpperCase();
   const base = catalog.get(sku);
   if (!base) return null;
+  // Complemento de baterias cadastrado (peso/volume exatos) tem precedência sobre a composição por libras padrão.
+  if (productHasWeightStack(base)) return base;
 
   const stackLbs =
     line.stackWeightKg != null
