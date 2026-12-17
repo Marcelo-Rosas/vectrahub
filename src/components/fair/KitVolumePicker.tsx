@@ -157,22 +157,16 @@ export function KitVolumePicker({
                     {formatFairProductName(product.name)}
                   </SheetTitle>
                   <SheetDescription className="mt-1 text-sm">
- cursor/sku-weight-stack-batteries-5354
-                    {isMultiVolume
-                      ? `${product.boxesTotal} volumes frame — toque para incluir na carga`
-                      : 'Confirme a quantidade'}
-                    {hasStack && product.weightStackSku ? (
-                      <span className="mt-1 block text-xs">
-                        Bateria avulsa: {product.weightStackSku}
-                      </span>
-                    ) : null}
-
                     Kit completo:{' '}
                     <span className="font-semibold tabular-nums text-foreground">
                       {product.weightKgPerUnit.toFixed(0)} kg
                     </span>
                     {isMultiVolume ? ` · ${product.boxesTotal} volumes` : ''}
- main
+                    {hasStack && product.weightStackSku ? (
+                      <span className="mt-1 block text-xs">
+                        Bateria avulsa: {product.weightStackSku}
+                      </span>
+                    ) : null}
                   </SheetDescription>
                 </div>
                 <Badge

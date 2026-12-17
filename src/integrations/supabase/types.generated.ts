@@ -293,14 +293,10 @@ export type Database = {
           box_types_count: number;
           boxes_total: number;
           boxes_total_with_stack: number | null;
- cursor/sku-weight-stack-batteries-5354
-          company_id: string;
-
           catalog_group: string | null;
           colors: Json;
           company_id: string;
           geometry_label: string | null;
- main
           has_weight_stack: boolean;
           id: string;
           line_code: string | null;
@@ -314,10 +310,7 @@ export type Database = {
           typical_use: string | null;
           volume_m3_per_unit: number;
           volume_m3_with_stack: number | null;
- cursor/sku-weight-stack-batteries-5354
-
           weight_kg_per_plate: number | null;
- main
           weight_kg_per_unit: number;
           weight_kg_with_stack: number | null;
           weight_stack_boxes_count: number | null;
@@ -328,14 +321,10 @@ export type Database = {
           box_types_count?: number;
           boxes_total?: number;
           boxes_total_with_stack?: number | null;
- cursor/sku-weight-stack-batteries-5354
-          company_id: string;
-
           catalog_group?: string | null;
           colors?: Json;
           company_id: string;
           geometry_label?: string | null;
- main
           has_weight_stack?: boolean;
           id?: string;
           line_code?: string | null;
@@ -349,10 +338,7 @@ export type Database = {
           typical_use?: string | null;
           volume_m3_per_unit: number;
           volume_m3_with_stack?: number | null;
- cursor/sku-weight-stack-batteries-5354
-
           weight_kg_per_plate?: number | null;
- main
           weight_kg_per_unit: number;
           weight_kg_with_stack?: number | null;
           weight_stack_boxes_count?: number | null;
@@ -363,14 +349,10 @@ export type Database = {
           box_types_count?: number;
           boxes_total?: number;
           boxes_total_with_stack?: number | null;
- cursor/sku-weight-stack-batteries-5354
-          company_id?: string;
-
           catalog_group?: string | null;
           colors?: Json;
           company_id?: string;
           geometry_label?: string | null;
- main
           has_weight_stack?: boolean;
           id?: string;
           line_code?: string | null;
@@ -384,10 +366,7 @@ export type Database = {
           typical_use?: string | null;
           volume_m3_per_unit?: number;
           volume_m3_with_stack?: number | null;
- cursor/sku-weight-stack-batteries-5354
-
           weight_kg_per_plate?: number | null;
- main
           weight_kg_per_unit?: number;
           weight_kg_with_stack?: number | null;
           weight_stack_boxes_count?: number | null;
