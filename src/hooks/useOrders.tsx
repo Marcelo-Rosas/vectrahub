@@ -263,19 +263,25 @@ export function useUpdateOrder() {
 
   return useMutation({
     mutationFn: async ({ id, updates }: { id: string; updates: OrderUpdate }) => {
-      // Gate: carreteiro_real negociado nunca < carreteiro_antt (piso).
+      // Gate: carreteiro_real negociado nunca < carreteiro_antt (piso), exceto carga compartilhada.
+      // Espelha a CHECK orders_carreteiro_real_gte_antt (que já libera carga_compartilhada).
       if (updates.carreteiro_real !== undefined && updates.carreteiro_real != null) {
         let anttFloor = updates.carreteiro_antt;
-        if (anttFloor === undefined) {
+        let cargaCompartilhada = updates.carga_compartilhada;
+        if (anttFloor === undefined || cargaCompartilhada === undefined) {
           const { data: row, error: fetchErr } = await supabase
             .from('orders')
-            .select('carreteiro_antt')
+            .select('carreteiro_antt, carga_compartilhada')
             .eq('id', asDb(id))
             .single();
           if (fetchErr) throw fetchErr;
-          anttFloor = row?.carreteiro_antt ?? null;
+          if (anttFloor === undefined) anttFloor = row?.carreteiro_antt ?? null;
+          if (cargaCompartilhada === undefined)
+            cargaCompartilhada = row?.carga_compartilhada ?? false;
         }
-        assertCarreteiroRealAboveFloor(updates.carreteiro_real, anttFloor);
+        if (!cargaCompartilhada) {
+          assertCarreteiroRealAboveFloor(updates.carreteiro_real, anttFloor);
+        }
       }
 
       const { data, error } = await supabase
