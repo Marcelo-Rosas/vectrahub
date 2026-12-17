@@ -463,4 +463,15 @@ describe('weight stack complements — FE9701', () => {
     expect(withBat.weightKg).toBeCloseTo(327.8, 1);
     expect(withBat.boxesCount).toBe(7);
   });
+
+  it('stackWeightKg do PDF conta baterias mesmo sem includeWeightStack', () => {
+    const enriched = new Map(catalog);
+    enriched.set('FE9701', product);
+    const fromPdf = aggregateCatalogQuoteLines(enriched, [
+      { sku: 'FE9701', quantity: 1, stackWeightKg: 133.8 },
+    ]);
+    expect(fromPdf.unknownSkus).toEqual([]);
+    expect(fromPdf.weightKg).toBeGreaterThan(194.8 + 100);
+    expect(fromPdf.boxesCount).toBeGreaterThan(3);
+  });
 });

@@ -521,8 +521,9 @@ function resolveProductForQuoteLine(
     .toUpperCase();
   const base = catalog.get(sku);
   if (!base) return null;
-  // Complemento de baterias cadastrado (peso/volume exatos) tem precedência sobre a composição por libras padrão.
-  if (productHasWeightStack(base)) return base;
+  // Sem peso de bateria do PDF: complemento cadastrado (peso/volume exatos) vence a composição por libras padrão.
+  // Com peso do PDF: compõe pelo PDF (o que o cliente comprou).
+  if (line.stackWeightKg == null && productHasWeightStack(base)) return base;
 
   const stackLbs =
     line.stackWeightKg != null
@@ -679,7 +680,8 @@ export function aggregateCatalogQuoteLines(
       sku,
       quantity,
       line.selectedBoxTypes,
-      line.includeWeightStack
+      // Baterias do PDF contam mesmo sem o toggle quando a composição caiu no complemento cadastrado.
+      line.includeWeightStack || (line.stackWeightKg != null && productHasWeightStack(product))
     );
 
     resolved.push(resolvedLine);
