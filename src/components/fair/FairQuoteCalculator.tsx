@@ -99,30 +99,11 @@ function lineSignature(sku: string, boxTypes?: string[], includeWeightStack?: bo
   return `${sku}::${types}${stack}`;
 }
 
- cursor/sku-weight-stack-batteries-5354
-function pickDefaultLotacaoTableId(
-  tables: {
-    id: string;
-    active: boolean | null;
-    modality: string | null;
-    methodology?: string | null;
-  }[]
-): string {
-  const pool = tables.filter(
-    (t) => t.active && t.modality === 'lotacao' && t.methodology !== 'fracionado_parceiro'
-  );
-  const lot = pool.find((t) => t.methodology === 'lotacao');
-  return lot?.id || pool[0]?.id || '';
-}
-
 function volumeLabel(
   entry: ShipperProductCatalogEntry,
   selectedBoxTypes?: string[],
   includeWeightStack?: boolean
 ): string {
-
-function volumeLabel(entry: ShipperProductCatalogEntry, selectedBoxTypes?: string[]): string {
- main
   const types = resolveSelectedBoxTypes(entry, { selectedBoxTypes });
   const all = fullKitBoxTypes(entry);
   const frameLabel =
@@ -232,19 +213,12 @@ export function FairQuoteCalculator() {
     () =>
       aggregateCatalogQuoteLines(
         catalog,
- cursor/sku-weight-stack-batteries-5354
-        lines.map(({ sku, quantity, selectedBoxTypes, includeWeightStack }) => ({
+        lines.map(({ sku, quantity, selectedBoxTypes, includeWeightStack, stackWeightKg }) => ({
           sku,
           quantity,
           selectedBoxTypes,
           includeWeightStack,
-
-        lines.map(({ sku, quantity, selectedBoxTypes, stackWeightKg }) => ({
-          sku,
-          quantity,
-          selectedBoxTypes,
           stackWeightKg,
- main
         }))
       ),
     [catalog, lines]
@@ -506,20 +480,15 @@ export function FairQuoteCalculator() {
         destination,
         km: parseFloat(kmDistance.replace(',', '.')) || 0,
         cargoValue,
- cursor/sku-weight-stack-batteries-5354
-        lines: lines.map(({ sku, quantity, selectedBoxTypes, includeWeightStack }) => ({
-          sku,
-          quantity,
-          selectedBoxTypes,
-          includeWeightStack,
-
-        lines: lines.map(({ sku, quantity, selectedBoxTypes, stackWeightKg }) => ({
-          sku,
-          quantity,
-          selectedBoxTypes,
-          stackWeightKg,
- main
-        })),
+        lines: lines.map(
+          ({ sku, quantity, selectedBoxTypes, includeWeightStack, stackWeightKg }) => ({
+            sku,
+            quantity,
+            selectedBoxTypes,
+            includeWeightStack,
+            stackWeightKg,
+          })
+        ),
         weightKg: aggregate.weightKg,
         volumeM3: aggregate.volumeM3,
         boxesCount: aggregate.boxesCount,
