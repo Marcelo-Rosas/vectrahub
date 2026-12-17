@@ -12,8 +12,8 @@ on:
 
 jobs:
   claude-review:
-    # Desabilitado: falta ANTHROPIC_API_KEY configurada. Re-habilite após configurar o secret.
-    if: false
+    # Requer secret CLAUDE_CODE_OAUTH_TOKEN (gerar com `claude setup-token`). Pula drafts.
+    if: github.event.pull_request.draft == false
 
     runs-on: ubuntu-latest
     permissions:
