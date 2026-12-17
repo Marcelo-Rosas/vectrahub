@@ -83,11 +83,10 @@ Chamar sempre via `invokeEdgeFunction` (`src/lib/edgeFunctions.ts`). Auth: JWT d
 **Regra**: nunca substituir um pelo outro — são domínios diferentes (composição vs relatórios).
 
 ## Deploy (CI/CD)
-- Checks de PR enxutos: só revisores **Claude** (`claude-code-review.yml`, `claude.yml`) e **Codex** (GitHub App), **Supabase** (`supabase-migrations.yml`) e **Cloudflare Pages** (integração Git). Workflows Cloudflare manuais: `cloudflare-access-public.yml`, `provision-log-explorer.yml`.
+- **Sem GitHub Actions** (decisão do dono, 12/2026): não criar `.github/workflows/`. Checks de PR vêm só de integrações: revisores **Codex** (GitHub App) e **Claude** (app/`/code-review` local), **Supabase** (integração GitHub) e **Cloudflare Pages** (integração Git — build + deploy ao mergear em `main`).
 - Validação local antes do PR: `npx tsc --noEmit`, `npm run lint`, testes Vitest, `npx tsx scripts/audit-compliance.ts`
-- Alterou `src/` → build + deploy Cloudflare Pages
-- Alterou `supabase/migrations/` → supabase db push
-- Alterou `supabase/functions/` → supabase functions deploy (por função)
+- `supabase/migrations/` → aplicar manualmente (SQL Editor do projeto de produção; histórico divergente, sem `db push`)
+- `supabase/functions/` → `supabase functions deploy <função> --use-api` local (por função)
 - Ordem: Migration → Tipos → Build → Deploy
 
 ## Debug de pedágio (WebRouter)
