@@ -83,7 +83,7 @@ Chamar sempre via `invokeEdgeFunction` (`src/lib/edgeFunctions.ts`). Auth: JWT d
 **Regra**: nunca substituir um pelo outro — são domínios diferentes (composição vs relatórios).
 
 ## Deploy (CI/CD)
-- **Sem GitHub Actions** (decisão do dono, 12/2026): não criar `.github/workflows/`. Checks de PR vêm só de integrações: revisores **Codex** (GitHub App) e **Claude** (app/`/code-review` local), **Supabase** (integração GitHub) e **Cloudflare Pages** (integração Git — build + deploy ao mergear em `main`).
+- **Sem GitHub Actions** (decisão do dono, 12/2026): não criar `.github/workflows/`. Checks automáticos de PR vêm só de integrações: revisor **Codex** (GitHub App), **Supabase** (integração GitHub) e **Cloudflare Pages** (integração Git — build + deploy ao mergear em `main`). Revisão **Claude** não é automática: rodar `/code-review` no Claude Code antes de abrir/mergear o PR.
 - Validação local antes do PR: `npx tsc --noEmit`, `npm run lint`, testes Vitest, `npx tsx scripts/audit-compliance.ts`
 - `supabase/migrations/` → aplicar manualmente (SQL Editor do projeto de produção; histórico divergente, sem `db push`)
 - `supabase/functions/` → `supabase functions deploy <função> --use-api` local (por função)
