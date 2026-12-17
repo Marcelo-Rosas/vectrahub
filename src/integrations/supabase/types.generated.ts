@@ -4367,6 +4367,10 @@ export type Database = {
           cargo_value: number | null;
           carreteiro_antt: number | null;
           carreteiro_real: number | null;
+          carga_compartilhada: boolean;
+          carga_compartilhada_em: string | null;
+          carga_compartilhada_motivo: string | null;
+          carga_compartilhada_por: string | null;
           carrier_advance_date: string | null;
           carrier_balance_date: string | null;
           carrier_payment_method: string | null;
@@ -4445,6 +4449,10 @@ export type Database = {
           cargo_value?: number | null;
           carreteiro_antt?: number | null;
           carreteiro_real?: number | null;
+          carga_compartilhada?: boolean;
+          carga_compartilhada_em?: string | null;
+          carga_compartilhada_motivo?: string | null;
+          carga_compartilhada_por?: string | null;
           carrier_advance_date?: string | null;
           carrier_balance_date?: string | null;
           carrier_payment_method?: string | null;
@@ -4523,6 +4531,10 @@ export type Database = {
           cargo_value?: number | null;
           carreteiro_antt?: number | null;
           carreteiro_real?: number | null;
+          carga_compartilhada?: boolean;
+          carga_compartilhada_em?: string | null;
+          carga_compartilhada_motivo?: string | null;
+          carga_compartilhada_por?: string | null;
           carrier_advance_date?: string | null;
           carrier_balance_date?: string | null;
           carrier_payment_method?: string | null;

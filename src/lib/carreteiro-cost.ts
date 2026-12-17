@@ -85,6 +85,23 @@ export function isCarreteiroRealBelowFloor(
   return real < antt;
 }
 
+/** Mínimo de caracteres da justificativa — espelha orders_carga_compartilhada_motivo_chk. */
+export const CARGA_COMPARTILHADA_MOTIVO_MIN = 10;
+
+/**
+ * Salvar do valor negociado bloqueia abaixo do piso, exceto em carga compartilhada
+ * (remetentes/destinatários diferentes: Vectra paga ao TAC só a sua parte negociada).
+ * Espelha a constraint orders_carreteiro_real_gte_antt.
+ */
+export function isCarreteiroFloorBlocked(
+  carreteiroReal: number | null | undefined,
+  carreteiroAntt: number | null | undefined,
+  cargaCompartilhada: boolean | null | undefined
+): boolean {
+  if (cargaCompartilhada) return false;
+  return isCarreteiroRealBelowFloor(carreteiroReal, carreteiroAntt);
+}
+
 /** Lança Error se real < piso ANTT. Sem piso conhecido → ok. */
 export function assertCarreteiroRealAboveFloor(
   carreteiroReal: number | null | undefined,

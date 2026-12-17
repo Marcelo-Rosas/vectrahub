@@ -307,7 +307,10 @@ export function CiotPanel({
         anttPisoMinimo?: number;
         belowFloor?: boolean;
       }>('generate-ciot', {
-        body: { orderId: order.id, allowBelowFloor: confirmed },
+        body: {
+          orderId: order.id,
+          allowBelowFloor: confirmed || Boolean(order.carga_compartilhada),
+        },
       });
 
       if (result.success && result.ciotNumber) {

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   assertCarreteiroRealAboveFloor,
   isCarreteiroRealBelowFloor,
+  isCarreteiroFloorBlocked,
+  CARGA_COMPARTILHADA_MOTIVO_MIN,
   readMetaAnttPisoCarreteiro,
   resolvePisoAnttCarreteiroReais,
 } from '@/lib/carreteiro-cost';
@@ -46,5 +48,20 @@ describe('carreteiro-cost', () => {
   it('assertCarreteiroRealAboveFloor lança abaixo do piso', () => {
     expect(() => assertCarreteiroRealAboveFloor(4500, 8062.27)).toThrow(/abaixo do piso ANTT/);
     expect(() => assertCarreteiroRealAboveFloor(9000, 8062.27)).not.toThrow();
+  });
+});
+
+describe('carga compartilhada — bypass do piso ANTT (OS-2026-12-0002)', () => {
+  it('bloqueia abaixo do piso quando NÃO é carga compartilhada', () => {
+    expect(isCarreteiroFloorBlocked(2500, 5740.73, false)).toBe(true);
+  });
+  it('libera abaixo do piso quando é carga compartilhada', () => {
+    expect(isCarreteiroFloorBlocked(2500, 5740.73, true)).toBe(false);
+  });
+  it('acima do piso nunca bloqueia', () => {
+    expect(isCarreteiroFloorBlocked(6000, 5740.73, false)).toBe(false);
+  });
+  it('motivo mínimo espelha a constraint do banco (10 chars)', () => {
+    expect(CARGA_COMPARTILHADA_MOTIVO_MIN).toBe(10);
   });
 });
